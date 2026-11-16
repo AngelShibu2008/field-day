@@ -1470,3 +1470,89 @@
   background: var(--peach);
   color: var(--berry);
 }
+
+/* ── Commitment delete ────────────────────────────────────────────────── */
+.card-delete {
+  width: 30px;
+  height: 30px;
+  margin: -6px;
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.card-delete:hover,
+.card-delete:focus-visible {
+  background: #fbe3e6;
+  color: #a13047;
+}
+.card-delete:focus-visible,
+.delete-confirm button:focus-visible {
+  outline: 2px solid #a13047;
+  outline-offset: 2px;
+}
+.card-delete:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.activity-card.confirming {
+  border-color: #e7b8c0;
+  box-shadow: 0 0 0 2px rgb(161 48 71 / 8%);
+}
+.activity-card[aria-busy="true"] {
+  opacity: 0.6;
+}
+.delete-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fbe3e6;
+}
+.delete-confirm p {
+  flex: 1 1 180px;
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.delete-confirm strong {
+  font-family: "DM Sans:SemiBold";
+  font-weight: 600;
+}
+.delete-confirm > div {
+  display: flex;
+  gap: 6px;
+}
+.delete-confirm button {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 100px;
+  background: var(--white);
+  color: var(--ink);
+  font-size: 11px;
+}
+.delete-confirm button.danger {
+  border-color: #a13047;
+  background: #a13047;
+  color: var(--white);
+  font-family: "DM Sans:SemiBold";
+  font-weight: 600;
+}
+.delete-confirm button:disabled {
+  opacity: 0.6;
+}
+.status-banner button.undo {
+  padding: 4px 10px;
+  border: 1px solid rgb(255 253 250 / 40%);
+  border-radius: 100px;
+  font-family: "DM Sans:SemiBold";
+  font-size: 11px;
+  font-weight: 600;
+}

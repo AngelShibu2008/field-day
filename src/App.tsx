@@ -195,6 +195,20 @@ function Icon({ src, size = 20, alt = "" }: { src: string; size?: number; alt?: 
   return <img className="icon" src={`${A}${src}`} width={size} height={size} alt={alt} />;
 }
 
+function TrashIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+      <path
+        d="M3 4.5h12M7.5 2.25h3M4.5 4.5l.6 9.6a1.5 1.5 0 0 0 1.5 1.4h4.8a1.5 1.5 0 0 0 1.5-1.4l.6-9.6M7.5 7.5v4.5M10.5 7.5v4.5"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function WeatherIcon({ src, size = 24, alt = "" }: { src: string | null; size?: number; alt?: string }) {
   if (!src) return <Icon src="0fe59.svg" size={size} alt={alt} />;
   return <img className="icon" src={src} width={size} height={size} alt={alt} />;
@@ -924,10 +938,11 @@ function CommitmentCard({
   today: string;
   startEditing: boolean;
   onSave: (body: ExceptionInput) => Promise<boolean>;
-  onDelete: () => void;
+  onDelete: () => Promise<boolean>;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(startEditing);
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [draft, setDraft] = useState<ExceptionInput>({
     date: commitment.date,
     start_local: commitment.start_local,
@@ -949,8 +964,23 @@ function CommitmentCard({
     if (await onSave(draft)) setEditing(false);
   };
 
+  const confirmDelete = async () => {
+    setDeleting(true);
+    const ok = await onDelete(); // on success this card unmounts
+    if (!ok) {
+      setDeleting(false);
+      setConfirming(false);
+    }
+  };
+
+  const name = draft.note?.trim() || "this commitment";
+
   return (
-    <article className={`activity-card ${editing ? "editing" : ""}`}>
+    <article
+      className={`activity-card ${editing ? "editing" : ""} ${confirming ? "confirming" : ""}`}
+      aria-busy={deleting}
+      onKeyDown={(ev) => ev.key === "Escape" && confirming && !deleting && setConfirming(false)}
+    >
       <div className="activity-title">
         <Icon src={COMMITMENT_ICON} size={18} />
         <input
@@ -960,31 +990,16 @@ function CommitmentCard({
           placeholder="Class, work, practice…"
           readOnly={!editing}
         />
-        <div className="activity-menu-wrap">
-          <button
-            className="activity-menu-button"
-            onClick={() => setMenuOpen(!menuOpen)}
-            aria-label={`Options for ${draft.note ?? "commitment"}`}
-            aria-expanded={menuOpen}
-          >
-            <Icon src="8d313.svg" size={18} />
-          </button>
-          {menuOpen && (
-            <div className="activity-menu">
-              <button
-                onClick={() => {
-                  setEditing(true);
-                  setMenuOpen(false);
-                }}
-              >
-                Edit commitment
-              </button>
-              <button className="delete-action" onClick={onDelete}>
-                Delete commitment
-              </button>
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          className="card-delete"
+          onClick={() => setConfirming(true)}
+          disabled={deleting}
+          aria-label={`Delete ${name}`}
+          title="Delete commitment"
+        >
+          <TrashIcon />
+        </button>
       </div>
       {editing ? (
         <div className="time-grid three">
@@ -1030,16 +1045,34 @@ function CommitmentCard({
           </label>
         </div>
       )}
-      <div className="activity-settings">
-        <span className="activity-type">Commitment</span>
-        {editing ? (
-          <button className="done-editing" onClick={finish}>
-            Done
-          </button>
-        ) : (
-          <div>No runs during this time</div>
-        )}
-      </div>
+      {confirming ? (
+        <div className="delete-confirm" role="group" aria-label={`Confirm deleting ${name}`}>
+          <p>
+            Delete <strong>{name}</strong>? Runs can be scheduled in this time again.
+          </p>
+          <div>
+            <button type="button" onClick={() => setConfirming(false)} disabled={deleting} autoFocus>
+              Cancel
+            </button>
+            <button type="button" className="danger" onClick={confirmDelete} disabled={deleting}>
+              {deleting ? "Deleting…" : "Delete"}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="activity-settings">
+          <span className="activity-type">Commitment</span>
+          {editing ? (
+            <button className="done-editing" onClick={finish}>
+              Done
+            </button>
+          ) : (
+            <button className="done-editing" onClick={() => setEditing(true)}>
+              Edit
+            </button>
+          )}
+        </div>
+      )}
     </article>
   );
 }
@@ -1068,7 +1101,7 @@ function PlanScreen({
   onGoalChange: (patch: Partial<GoalInput>) => void;
   onAddCommitment: () => void;
   onSaveCommitment: (id: number, body: ExceptionInput) => Promise<boolean>;
-  onDeleteCommitment: (id: number) => void;
+  onDeleteCommitment: (id: number) => Promise<boolean>;
   onGenerate: () => void;
 }) {
   const today = todayIn(location?.timezone);
@@ -1104,6 +1137,12 @@ function PlanScreen({
               onDelete={() => onDeleteCommitment(c.id)}
             />
           ))}
+          {visible.length === 0 && (
+            <div className="empty-agenda">
+              <strong>No commitments</strong>
+              <span>Add classes, work or practice so runs aren’t scheduled during them.</span>
+            </div>
+          )}
         </section>
         <button className="add-activity" onClick={onAddCommitment}>
           <span>＋</span>Add a commitment
@@ -1640,6 +1679,14 @@ export default function App() {
   const [rules, setRules] = useState<AvailabilityRule[]>([]);
   const [commitments, setCommitments] = useState<AvailabilityException[]>([]);
   const [newCommitmentId, setNewCommitmentId] = useState<number | null>(null);
+  const [lastDeleted, setLastDeleted] = useState<AvailabilityException | null>(null);
+
+  // The undo offer disappears after a few seconds.
+  useEffect(() => {
+    if (!lastDeleted) return;
+    const timer = window.setTimeout(() => setLastDeleted(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [lastDeleted]);
   const [goal, setGoal] = useState<Goal | null>(null);
   const [acceptedPlan, setAcceptedPlan] = useState<Plan | null>(null);
   const [pendingPlan, setPendingPlan] = useState<Plan | null>(null);
@@ -1760,6 +1807,7 @@ export default function App() {
     setGoal(null);
     setRules([]);
     setCommitments([]);
+    setLastDeleted(null);
     setAcceptedPlan(null);
     setPendingPlan(null);
     setReviewPlan(null);
@@ -1803,11 +1851,26 @@ export default function App() {
     return true;
   };
 
-  const deleteCommitment = (id: number) =>
-    run(null, async () => {
+  const deleteCommitment = async (id: number) => {
+    const removed = commitments.find((c) => c.id === id);
+    const ok = await run(null, async () => {
       await api.deleteException(id);
       setCommitments((cs) => cs.filter((c) => c.id !== id));
+      return true;
     });
+    if (ok && removed) setLastDeleted(removed);
+    return ok ?? false;
+  };
+
+  const undoDelete = () => {
+    if (!lastDeleted) return;
+    const { id: _id, ...body } = lastDeleted;
+    setLastDeleted(null);
+    run(null, async () => {
+      const restored = await api.addException(body);
+      setCommitments((cs) => [...cs, restored]);
+    });
+  };
 
   const openPlan = (plan: Plan) => {
     setReviewPlan(plan);
@@ -1898,6 +1961,14 @@ export default function App() {
   return (
     <div className="app-shell">
       <StatusBanner busy={busy} error={error} onDismiss={() => setError(null)} />
+      {lastDeleted && screen === "plan" && !busy && !error && (
+        <div className="status-banner" role="status">
+          <span>Deleted {lastDeleted.note?.trim() || "commitment"}</span>
+          <button className="undo" onClick={undoDelete}>
+            Undo
+          </button>
+        </div>
+      )}
       {screen === "signin" && <SignIn go={go} onSignIn={signIn} />}
       {screen === "signup" && <SignUp go={go} onSignIn={signIn} />}
       {screen === "today" && (
