@@ -277,7 +277,9 @@ def record_interaction(
     details = dict(details or {})
     if moved_from is not None:
         details["from_candidate_id"] = moved_from.id
-    activity = plan.goal.activity
+    from .planner import goal_for
+
+    activity = goal_for(plan, candidate).activity if candidate is not None else plan.goal.activity
     event = InteractionEvent(
         user_id=plan.user_id, kind=kind, activity=activity, plan_id=plan.id, session_id=session_id,
         candidate_id=candidate.id if candidate is not None else None, details=details, source=source,

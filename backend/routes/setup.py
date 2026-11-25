@@ -6,6 +6,7 @@ from sqlalchemy import delete, select
 from ..deps import DB, CurrentUser, owned, valid_timezone
 from ..models import AvailabilityException, AvailabilityRule, Goal, Location, Preference
 from ..schemas import (
+    ExceptionPatch,
     AvailabilityExceptionIn,
     AvailabilityExceptionOut,
     AvailabilityOut,
@@ -176,9 +177,24 @@ def add_exception(body: AvailabilityExceptionIn, user: CurrentUser, db: DB):
     return row
 
 
+def _manual(row: AvailabilityException) -> AvailabilityException:
+    if (row.source or "manual") != "manual":
+        raise HTTPException(409, "This commitment comes from Google Calendar; change it there, or exclude it here.")
+    return row
+
+
+@router.patch("/availability/exceptions/{exception_id}", response_model=AvailabilityExceptionOut)
+def patch_exception(exception_id: int, body: ExceptionPatch, user: CurrentUser, db: DB):
+    """Include or exclude a commitment (manual or imported) from scheduling."""
+    row = owned(db.get(AvailabilityException, exception_id), user, "Exception")
+    row.excluded = body.excluded
+    db.commit()
+    return row
+
+
 @router.put("/availability/exceptions/{exception_id}", response_model=AvailabilityExceptionOut)
 def update_exception(exception_id: int, body: AvailabilityExceptionIn, user: CurrentUser, db: DB):
-    row = owned(db.get(AvailabilityException, exception_id), user, "Exception")
+    row = _manual(owned(db.get(AvailabilityException, exception_id), user, "Exception"))
     for field, value in body.model_dump().items():
         setattr(row, field, value)
     db.commit()
@@ -187,7 +203,7 @@ def update_exception(exception_id: int, body: AvailabilityExceptionIn, user: Cur
 
 @router.delete("/availability/exceptions/{exception_id}", status_code=204)
 def delete_exception(exception_id: int, user: CurrentUser, db: DB):
-    row = owned(db.get(AvailabilityException, exception_id), user, "Exception")
+    row = _manual(owned(db.get(AvailabilityException, exception_id), user, "Exception"))
     db.delete(row)
     db.commit()
 
@@ -202,8 +218,22 @@ def list_goals(user: CurrentUser, db: DB):
     ).all()
 
 
+def _check_goal_location(db, user, location_id: int | None) -> None:
+    if location_id is not None:
+        owned(db.get(Location, location_id), user, "Location")
+
+
+@router.get("/activities")
+def activities():
+    """Predefined activities with default settings and weather profiles; any other name is a custom activity."""
+    from ..services.activities import catalog
+
+    return catalog()
+
+
 @router.post("/goals", response_model=GoalOut, status_code=201)
 def create_goal(body: GoalIn, user: CurrentUser, db: DB):
+    _check_goal_location(db, user, body.location_id)
     goal = Goal(user_id=user.id, **body.model_dump())
     db.add(goal)
     db.commit()
@@ -213,6 +243,7 @@ def create_goal(body: GoalIn, user: CurrentUser, db: DB):
 @router.put("/goals/{goal_id}", response_model=GoalOut)
 def update_goal(goal_id: int, body: GoalIn, user: CurrentUser, db: DB):
     goal = owned(db.get(Goal, goal_id), user, "Goal")
+    _check_goal_location(db, user, body.location_id)
     for field, value in body.model_dump().items():
         setattr(goal, field, value)
     db.commit()
@@ -222,6 +253,8 @@ def update_goal(goal_id: int, body: GoalIn, user: CurrentUser, db: DB):
 @router.patch("/goals/{goal_id}", response_model=GoalOut)
 def patch_goal(goal_id: int, body: GoalPatch, user: CurrentUser, db: DB):
     goal = owned(db.get(Goal, goal_id), user, "Goal")
+    if "location_id" in body.model_fields_set:
+        _check_goal_location(db, user, body.location_id)
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(goal, field, value)
     db.commit()

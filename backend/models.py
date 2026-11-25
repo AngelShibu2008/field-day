@@ -38,6 +38,8 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String(255))
     timezone: Mapped[str] = mapped_column(String(64), default="UTC")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    password_hash: Mapped[str | None] = mapped_column(String(255))  # scrypt; None for dev-header users
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # bump = sign out everywhere
 
 
 class Location(Base):
@@ -90,6 +92,22 @@ class AvailabilityException(Base):
     end_local: Mapped[str] = mapped_column(String(5))
     kind: Mapped[str] = mapped_column(String(16))  # "available" | "blocked"
     note: Mapped[str | None] = mapped_column(String(255))
+    # Commitments imported from Google Calendar share this table (one canonical source).
+    # For those, start/end epochs are authoritative; date/start_local/end_local are for display
+    # (in the user's timezone, clipped to the start day).
+    source: Mapped[str] = mapped_column(String(16), default="manual", server_default="manual")  # manual | google | google_busy
+    external_id: Mapped[str | None] = mapped_column(String(255), index=True)  # calendar id + event id (+ instance)
+    calendar_id: Mapped[str | None] = mapped_column(String(255))
+    title: Mapped[str | None] = mapped_column(Text)  # never sent to the LLM
+    start_epoch: Mapped[int | None] = mapped_column(Integer, index=True)
+    end_epoch: Mapped[int | None] = mapped_column(Integer)
+    all_day: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    blocking: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")  # busy (opaque, not declined)
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # user: ignore for scheduling
+    status_detail: Mapped[str | None] = mapped_column(String(64))  # why non-blocking (free, declined, …)
+    recurring_event_id: Mapped[str | None] = mapped_column(String(255))
+    remote_updated: Mapped[str | None] = mapped_column(String(64))  # Google `updated` timestamp
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Goal(Base):
@@ -106,6 +124,12 @@ class Goal(Base):
     travel_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     max_sessions_per_day: Mapped[int | None] = mapped_column(Integer)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Multi-activity (all optional; old goals keep working)
+    label: Mapped[str | None] = mapped_column(String(64))  # display name, e.g. "Sunset photos"
+    location_id: Mapped[int | None] = mapped_column(Integer)  # None → the user's current location
+    priority: Mapped[int] = mapped_column(Integer, default=2, server_default="2")  # 1 low · 2 normal · 3 high
+    limits_override: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # per-activity hard limits
+    preferred_override: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # per-activity soft preferences
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -149,6 +173,7 @@ class Plan(Base):
     ranker_name: Mapped[str] = mapped_column(String(64), default="baseline")
     forecast_snapshot_id: Mapped[int] = mapped_column(ForeignKey("forecast_snapshots.id"))
     ensemble_snapshot_id: Mapped[int | None] = mapped_column(Integer)
+    goal_ids: Mapped[list[int] | None] = mapped_column(JSON)  # all goals in a joint plan (None → [goal_id])
     profile: Mapped[str | None] = mapped_column(String(24))  # balanced | weather_first | …
     notes: Mapped[str | None] = mapped_column(Text)
     changes: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)  # diff vs parent
@@ -179,6 +204,7 @@ class Candidate(Base):
     violations: Mapped[list[str]] = mapped_column(JSON, default=list)
     score: Mapped[float | None] = mapped_column(Float)  # normalized 0..1 within the plan
     rank: Mapped[int | None] = mapped_column(Integer)
+    goal_id: Mapped[int | None] = mapped_column(Integer, index=True)  # which goal's window (None → plan.goal_id)
 
     plan: Mapped[Plan] = relationship(back_populates="candidates")
 
@@ -193,6 +219,8 @@ class PlannedSession(Base):
     explanation: Mapped[str | None] = mapped_column(Text)
     alternative_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
     outcome: Mapped[str | None] = mapped_column(String(24))  # completed | weather_cancelled | … (latest)
+
+    goal_id: Mapped[int | None] = mapped_column(Integer)  # multi-activity plans; None → plan.goal_id
 
     plan: Mapped[Plan] = relationship(back_populates="sessions")
     candidate: Mapped[Candidate] = relationship()
@@ -250,6 +278,8 @@ class CalendarConnection(Base):
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(Text)
+    last_import_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # last *successful* event import
+    import_summary: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
 
 class OAuthState(Base):
@@ -482,6 +512,7 @@ class RiskEvaluation(Base):
     plan_id: Mapped[int] = mapped_column(Integer, index=True)
     method: Mapped[str] = mapped_column(String(32))  # ensemble-cvar | unavailable
     ensemble_snapshot_id: Mapped[int | None] = mapped_column(Integer)
+    goal_ids: Mapped[list[int] | None] = mapped_column(JSON)  # all goals in a joint plan (None → [goal_id])
     alpha: Mapped[float] = mapped_column(Float)
     members: Mapped[int] = mapped_column(Integer, default=0)
     expected_shortfall: Mapped[float | None] = mapped_column(Float)

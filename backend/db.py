@@ -49,12 +49,22 @@ def ensure_schema(bind=None) -> list[str]:
                 raise RuntimeError(f"Cannot add NOT NULL column {table.name}.{column.name} without a default")
             ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {column.type.compile(bind.dialect)}'
             if column.server_default is not None:
-                ddl += f" DEFAULT {column.server_default.arg}"
+                arg = column.server_default.arg
+                text_arg = arg if isinstance(arg, str) else str(getattr(arg, "text", arg))
+                is_number = text_arg.replace(".", "", 1).lstrip("-").isdigit()
+                quoted = text_arg if is_number or text_arg.startswith("'") or not isinstance(arg, str) else "'" + text_arg.replace("'", "''") + "'"
+                ddl += f" DEFAULT {quoted}"
             statements.append(ddl)
     if statements:
-        with bind.begin() as conn:
+        from sqlalchemy.engine import Engine
+
+        if isinstance(bind, Engine):
+            with bind.begin() as conn:
+                for ddl in statements:
+                    conn.execute(text(ddl))
+        else:  # a Connection already inside a transaction (e.g. Alembic)
             for ddl in statements:
-                conn.execute(text(ddl))
+                bind.execute(text(ddl))
     return statements
 
 

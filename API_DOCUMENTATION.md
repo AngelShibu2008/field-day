@@ -1,11 +1,21 @@
 # API
 
-Base URL `http://localhost:8000`. Every route below except `/api/health` needs an
-`X-User-Id` header (development auth; the user is created on first use) and returns 404 for
-another user's resources. Errors are JSON `{"detail": "..."}`. Interactive docs:
+Base URL `http://localhost:8000`. Every route below except `/api/health` and `/api/auth/*`
+needs authentication and returns 404 for another user's resources:
+`Authorization: Bearer <token>` (always accepted), or, when `AUTH_MODE=dev` (default, local
+development), the `X-User-Id` header (the user is created on first use). Errors are JSON `{"detail": "..."}`. Interactive docs:
 `/docs`.
 
 ✅ = implemented · ⏳ = planned in a later phase (see IMPLEMENTATION_PLAN.md).
+
+## Accounts
+
+| | Method & path | Notes |
+|---|---|---|
+| ✅ | `GET /api/auth/mode` | `dev` or `token` |
+| ✅ | `POST /api/auth/register` `{email, password ≥ 8, timezone?}` | 201 `{token, user}`; 409 if the email has an account |
+| ✅ | `POST /api/auth/login` `{email, password}` | `{token}`; 401 wrong credentials; 429 after 5 failures in 5 min |
+| ✅ | `POST /api/auth/logout-all` | invalidates every token of the user |
 
 ## Weather and locations
 
@@ -19,9 +29,10 @@ another user's resources. Errors are JSON `{"detail": "..."}`. Interactive docs:
 | ✅ | `GET /api/radar/{location_id}` | latest observed NOAA MRMS PrecipRate frame around the location: age, point rate, coverage, legend, overlay URL + lat/lon bounds; `available: false` + reason when outside CONUS, stale (> RADAR_MAX_AGE_MINUTES) or unreachable |
 | ✅ | `GET /api/radar/{location_id}/timeline?method=optical_flow\|persistence\|steps` | observed frames (`observed: true`) then predicted frames (`observed: false`, `lead_min`) |
 | ✅ | `GET /api/radar/{location_id}/motion` | optical-flow motion vectors (m/s, east/north), mean speed and direction |
+| ✅ | `GET /api/radar/{location_id}/sessions` | radar rain risk for your sessions in the nowcast horizon against each activity's rain limit (`over_limit`) |
 | ✅ | `GET /api/radar/{location_id}/image/{kind}/{epoch}.png` | colourized overlay (transparent < 0.1 mm/h; grey = no coverage) |
 | ✅ | `GET /api/nowcast/{location_id}` | persistence + optical flow point nowcasts: intensity, neighbourhood exceedance (heuristic), arrival time, 10/50/90 % spatial quantiles, coverage, timestamps |
-| ✅ | `GET /api/nowcast/{location_id}/ensemble` | pySTEPS ensemble (ensemble quantiles, member exceedance); `available: false` when pySTEPS isn't installed |
+| ✅ | `GET /api/nowcast/{location_id}/ensemble` | pySTEPS ensemble (20 members: ensemble quantiles, member-fraction exceedance). Computed in a background thread: first call returns `computing: true`; `available: false` when pySTEPS isn't installed. Frames carry `category`: observed · deterministic · probabilistic |
 | ✅ | `GET /api/alerts/{location_id}` | NWS active alerts (needs NWS_USER_AGENT); "absence of an alert does not mean safe" |
 
 ## Preferences, availability, goals
@@ -29,10 +40,13 @@ another user's resources. Errors are JSON `{"detail": "..."}`. Interactive docs:
 | | Method & path | Notes |
 |---|---|---|
 | ✅ | `GET/PUT /api/locations/{id}/preferences` | `{limits, preferred}`; limits are hard, preferred are soft |
-| ✅ | `GET /api/availability` | rules + exceptions |
+| ✅ | `GET /api/availability` | rules + exceptions (commitments). Imported Google events appear here with `source` = `google` (or `google_busy` from freeBusy), `title`, `start_epoch`/`end_epoch`, `all_day`, `blocking`, `excluded`, `status_detail`, `recurring` |
 | ✅ | `PUT /api/availability/rules` | replaces the weekly template |
 | ✅ | `POST /api/availability/exceptions`, `PUT/DELETE /api/availability/exceptions/{id}` | `kind`: `available` or `blocked` |
-| ✅ | `GET/POST /api/goals`, `PUT/PATCH/DELETE /api/goals/{id}` | fields: `duration_minutes`, `sessions_per_week`, `separate_days`, `min_gap_minutes` (recovery), `prep_minutes`, `travel_minutes`, `max_sessions_per_day` |
+| ✅ | `GET /api/activities` | predefined activities (run, walk, cycle, hike, tennis, workout, photography) with defaults; any other name is a custom activity |
+| ✅ | `GET/POST /api/goals`, `PUT/PATCH/DELETE /api/goals/{id}` | one goal per activity. Fields: `activity` (normalized; custom names allowed), `label`, `duration_minutes`, `sessions_per_week`, `separate_days`, `min_gap_minutes` (activity-specific recovery), `prep_minutes`, `travel_minutes`, `max_sessions_per_day`, `priority` (1–3), `location_id`, `limits_override`, `preferred_override`; response adds `activity_label` |
+| ✅ | `PATCH /api/availability/exceptions/{id}` `{excluded}` | include/exclude any commitment (manual or imported) from scheduling. Imported ones are read-only otherwise (PUT/DELETE → 409) |
+| ✅ | `GET /api/timeline?days=&past_hours=` | **unified calendar**: commitments (manual + Google, with `blocking`/`excluded`) and sessions of accepted plans + the newest suggestion (`suggested`), sorted, local ISO + UTC epochs |
 | ✅ | `GET /api/preferences/calibration?location_id=&goal_id=` | next most informative pair of real forecast windows (`comparison.a/b`, `expected_information_gain`, `focus`), or `{done, reason}`; idempotent while a question is pending |
 | ✅ | `POST /api/preferences/comparison` `{comparison_id, choice: a\|b\|skip}` | updates the posterior; `skip` is never a preference |
 | ✅ | `GET /api/preferences/learned?activity=` | weights (posterior mean, sd, 95 % interval) next to the manual prior, observation counts, reward function, exploration settings |
@@ -51,7 +65,7 @@ another user's resources. Errors are JSON `{"detail": "..."}`. Interactive docs:
 
 | | Method & path | Notes |
 |---|---|---|
-| ✅ | `POST /api/plans` (alias `POST /api/plans/generate`) `{location_id, goal_id, refresh_weather?, profile?}` | builds a draft plan; `profile` ∈ balanced, weather_first, convenience_first, reliability_first, stability_first |
+| ✅ | `POST /api/plans` (alias `POST /api/plans/generate`) `{location_id, goal_id, goal_ids?, refresh_weather?, profile?}` | builds a draft plan; with `goal_ids` all goals are optimized **jointly** (response `goals[]`, sessions carry `goal_id`, `activity`, `activity_label`); `profile` ∈ balanced, weather_first, convenience_first, reliability_first, stability_first. Accepting supersedes every live plan sharing a goal |
 | ✅ | `GET /api/plans?status=`, `GET /api/plans/{id}?include_candidates=` | |
 | ✅ | `POST /api/plans/{id}/accept` | supersedes other plans for the goal |
 | ✅ | `POST /api/plans/{id}/refresh?repair_locks=` | new forecast → **proposed** version with `changes`; locked sessions kept. 409 `lock_conflict` with structured `conflicts` if locks can't all be kept |
@@ -87,10 +101,12 @@ contributions) and `risk` (ensemble feasibility fraction, expected utility, expo
 
 | | Method & path | Notes |
 |---|---|---|
-| ✅ | `GET /api/calendar/connect?write=&calendar_list=` | returns `{authorization_url}`; scope `calendar.events.freebusy`, plus `calendar.events.owned` when `write=true` |
+| ✅ | `GET /api/calendar/connect?write=&calendar_list=&import_events=` | returns `{authorization_url}`; scope `calendar.events.freebusy`, plus `calendar.events.owned` when `write=true`, plus `calendar.events.readonly` + `calendar.calendarlist.readonly` when `import_events=true` |
 | ✅ | `GET /auth/google/callback?code=&state=` | no auth header (state identifies the user); redirects to `FRONTEND_URL/?calendar=connected` or `?calendar=error&reason=` |
 | ✅ | `GET /api/calendar/status` | connected, granted capabilities, last sync, app-created events; never returns tokens |
-| ✅ | `POST /api/calendar/sync` `{days?, calendars?}` | freeBusy → merged busy intervals |
+| ✅ | `POST /api/calendar/sync` (alias `/import`) `{days?, calendars?}` `?replan=` | **Sync now**: with event access, imports events into commitments (upsert by calendar+event id; recurring instances, all-day, transparency, declined; deletions removed; failed calendars keep their last snapshot); otherwise freeBusy blocks become untitled commitments. Returns counts, `conflicts` (accepted sessions now clashing) and `replans` (calendar-triggered, *proposed* only) |
+| ✅ | `GET/PUT /api/calendar/calendars` | list calendars (needs calendar-list scope) / choose which to import |
+| ✅ | `GET /api/calendar/conflicts` | accepted future sessions overlapping blocking commitments |
 | ✅ | `GET /api/calendar/availability?days=` | busy intervals in UTC and local time |
 | ✅ | `POST /api/calendar/events` `{session_id, confirm: true}` | idempotent; 400 without `confirm`, 403 without write scope |
 | ✅ | `PATCH /api/calendar/events/{event_id}` `{confirm: true, session_id?}` | app-created events only |
@@ -107,6 +123,7 @@ is off or failing (429 when rate-limited).
 | ✅ | `GET /api/assistant/status` | available, model |
 | ✅ | `POST /api/assistant/chat` `{messages: [{role, text}]}` | function-calling loop; returns `reply`, `tool_calls`, `proposals`, `usage` |
 | ✅ | `POST /api/assistant/parse-preferences` `{text}` | quote-verified fields, dropped fields, clarification questions, pending proposals |
+| ✅ | `POST /api/assistant/parse-goals` `{text}` | multi-activity intent extraction (quote-verified) → `create_goal` / `update_goal` proposals to confirm |
 | ✅ | `POST /api/assistant/parse-feedback` `{text, session_id?}` | stores a *proposed* observation |
 | ✅ | `POST /api/assistant/explain` `{plan_id?, candidate_id?}` | Gemini text if it passes the number check, else deterministic (`source`) |
 | ✅ | `POST /api/assistant/propose-change` `{request}` or `{text}` | structured requests work without Gemini |

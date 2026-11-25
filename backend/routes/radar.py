@@ -42,6 +42,12 @@ def radar_image(location_id: int, kind: str, epoch: int, user: CurrentUser, db: 
     return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=600"})
 
 
+@router.get("/radar/{location_id}/sessions")
+def radar_sessions(location_id: int, user: CurrentUser, db: DB):
+    """Radar rain risk for your sessions in the next hour or two, per activity rain limit."""
+    return radar.session_risks(db, user, _loc(db, location_id, user))
+
+
 @router.get("/nowcast/{location_id}")
 def nowcast(location_id: int, user: CurrentUser, db: DB):
     """Persistence and optical-flow point nowcasts: intensity, exceedance, arrival, quantiles, coverage."""

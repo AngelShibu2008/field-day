@@ -40,14 +40,20 @@ def _utc(epoch: int) -> str:
 
 def plan_to_ics(plan: Any, host: str = "fieldday.local") -> str:
     now = _utc(int(datetime.now(timezone.utc).timestamp()))
-    activity = plan.goal.activity.capitalize()
+    from .activities import label as activity_label
+    from .planner import goal_for
+
+    def session_label(sess: Any) -> str:
+        g = goal_for(plan, sess.candidate)
+        return getattr(g, "label", None) or activity_label(g.activity)
+
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
         f"PRODID:{PRODID}",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
-        f"X-WR-CALNAME:{escape(f'fieldday {plan.goal.activity} plan')}",
+        f"X-WR-CALNAME:{escape('fieldday plan')}",
     ]
     for s in sorted(plan.sessions, key=lambda s: s.candidate.start_epoch):
         c = s.candidate
@@ -62,7 +68,7 @@ def plan_to_ics(plan: Any, host: str = "fieldday.local") -> str:
             f"DTSTAMP:{now}",
             f"DTSTART:{_utc(c.start_epoch)}",
             f"DTEND:{_utc(c.end_epoch)}",
-            f"SUMMARY:{escape(f'{activity} ({minutes} min)')}",
+            f"SUMMARY:{escape(f'{session_label(s)} ({minutes} min)')}",
             f"LOCATION:{escape(plan.location.name)}",
             f"DESCRIPTION:{escape(description.strip())}",
             f"STATUS:{'TENTATIVE' if tentative else 'CONFIRMED'}",

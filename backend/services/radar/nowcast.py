@@ -45,6 +45,18 @@ class NowcastUnavailable(Exception):
     pass
 
 
+def ensemble_mean(members: np.ndarray, min_fraction: float = 0.5) -> np.ndarray:
+    """Mean over members that have data; NaN where fewer than `min_fraction` of members do.
+    (pySTEPS leaves NaN where a member's trajectory comes from outside the radar domain.)"""
+    finite = np.isfinite(members)
+    count = finite.sum(axis=0)
+    total = np.where(finite, members, 0.0).sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = total / count
+    mean[count < max(1, int(np.ceil(min_fraction * members.shape[0])))] = np.nan
+    return mean.astype(np.float32)
+
+
 @dataclass
 class Motion:
     dx: np.ndarray  # cells per observation interval, +east
@@ -192,11 +204,23 @@ def steps_ensemble(frames: list[MetricFrame], horizon_min: int, members: int, se
     R_db[~np.isfinite(R_db)] = -15.0
     V = ps_motion.get_method("lucaskanade")(R_db)
     n_steps = max(1, horizon_min // interval_min)
-    forecast = nowcasts.get_method("steps")(
+    import contextlib
+    import io
+
+    with contextlib.redirect_stdout(io.StringIO()):  # pySTEPS prints progress tables
+        forecast = _run_steps(nowcasts, R_db, V, n_steps, members, frames, interval_min, seed)
+    return _steps_result(forecast, transformation, nan_mask, frames, interval_min, n_steps, members, seed)
+
+
+def _run_steps(nowcasts, R_db, V, n_steps, members, frames, interval_min, seed):
+    return nowcasts.get_method("steps")(
         R_db[-3:], V, n_steps, n_ens_members=members, n_cascade_levels=6, precip_thr=-10.0,
         kmperpixel=frames[-1].resolution_m / 1000, timestep=interval_min, noise_method="nonparametric",
         vel_pert_method="bps", mask_method="incremental", seed=seed, num_workers=1,
     )
+
+
+def _steps_result(forecast, transformation, nan_mask, frames, interval_min, n_steps, members, seed):
     out = transformation.dB_transform(forecast, threshold=-10.0, inverse=True)[0].astype(np.float32)
     out[:, :, nan_mask] = np.nan  # no coverage at init stays unknown
     return Nowcast("steps", frames[-1].valid_epoch, interval_min * 60, [interval_min * (k + 1) for k in range(n_steps)],

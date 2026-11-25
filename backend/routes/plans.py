@@ -36,6 +36,7 @@ def candidate_out(c: Candidate, tz: ZoneInfo) -> dict[str, Any]:
         "violations": c.violations or [],
         "score": c.score,
         "rank": c.rank,
+        "goal_id": c.goal_id,
         "weather": {
             "condition_text": c.display.get("condition_text"),
             "condition_icon": c.display.get("condition_icon"),
@@ -46,6 +47,22 @@ def candidate_out(c: Candidate, tz: ZoneInfo) -> dict[str, Any]:
             "wind_kph": f["wind_kph_max"],
         },
     }
+
+
+def _goal_out(g: Goal) -> dict[str, Any]:
+    from ..services.activities import label
+
+    return {"id": g.id, "activity": g.activity, "activity_label": g.label or label(g.activity), "label": g.label,
+            "duration_minutes": g.duration_minutes, "sessions_per_week": g.sessions_per_week, "priority": g.priority or 2,
+            "location_id": g.location_id, "min_gap_minutes": g.min_gap_minutes or 0, "separate_days": g.separate_days,
+            "max_sessions_per_day": planner.rules_for(g).max_per_day}
+
+
+def _session_goal(plan: Plan, s: PlannedSession) -> dict[str, Any]:
+    from ..services.activities import label
+
+    g = planner.goal_for(plan, s.candidate)
+    return {"goal_id": g.id, "activity": g.activity, "activity_label": g.label or label(g.activity)}
 
 
 def plan_out(plan: Plan, include_candidates: bool = False, include_forecast: bool = True) -> dict[str, Any]:
@@ -69,10 +86,11 @@ def plan_out(plan: Plan, include_candidates: bool = False, include_forecast: boo
             "travel_minutes": plan.goal.travel_minutes or 0,
             "max_sessions_per_day": planner.rules_for(plan.goal).max_per_day,
         },
+        "goals": [_goal_out(g) for g in planner.goals_of(plan)],
         "range": {"start": plan.range_start.isoformat(), "end": plan.range_end.isoformat()},
         "ranker": {"name": plan.ranker_name, "model_version_id": plan.model_version_id},
         "profile": plan.profile or "balanced",
-        "risk_available": plan.ensemble_snapshot_id is not None,
+        "risk_available": plan.ensemble_snapshot_id is not None or any("scenario_q" in (s.candidate.display or {}) for s in plan.sessions),
         "notes": plan.notes,
         "changes": plan.changes,
         "created_at": plan.created_at,
@@ -84,6 +102,7 @@ def plan_out(plan: Plan, include_candidates: bool = False, include_forecast: boo
                 "candidate_id": s.candidate_id,
                 "locked": s.locked,
                 "outcome": s.outcome,
+                **_session_goal(plan, s),
                 "explanation": s.explanation,
                 "alternatives": [candidate_out(by_id[a], tz) for a in s.alternative_ids if a in by_id],
             }
@@ -113,7 +132,12 @@ def _plan(db, plan_id: int, user) -> Plan:
 def generate_plan(body: GeneratePlanIn, user: CurrentUser, db: DB):
     location = owned(db.get(Location, body.location_id), user, "Location")
     goal = owned(db.get(Goal, body.goal_id), user, "Goal")
-    plan = planner.build_plan(db, user, location, goal, force_refresh=body.refresh_weather, profile=body.profile)
+    goals = [goal]
+    for gid in body.goal_ids or []:
+        g = owned(db.get(Goal, gid), user, "Goal")
+        if g.active and g.id != goal.id:
+            goals.append(g)
+    plan = planner.build_plan(db, user, location, goal, force_refresh=body.refresh_weather, profile=body.profile, goals=goals)
     return plan_out(plan)
 
 
@@ -337,7 +361,8 @@ def adopt_alternative(plan_id: int, profile: str, user: CurrentUser, db: DB):
     if profile not in risk.PROFILES:
         raise HTTPException(404, "Unknown profile")
     plan = _editable_plan(db, plan_id, user)
-    new = planner.build_plan(db, user, plan.location, plan.goal, parent=plan, status="proposed", profile=profile)
+    new = planner.build_plan(db, user, plan.location, plan.goal, parent=plan, status="proposed", profile=profile,
+                             goals=[g for g in planner.goals_of(plan) if g.active] or [plan.goal])
     new.changes = planner.diff_plans(plan, new)
     db.commit()
     return plan_out(new)

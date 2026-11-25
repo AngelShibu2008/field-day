@@ -242,8 +242,79 @@ scored, and only those within BANDIT_SAFE_MARGIN of the best posterior mean use 
 exploration never promotes an unsafe or poor window. Impressions (sessions + alternatives served)
 are logged per plan; windows never shown are not treated as rejected.
 
-## Planned (not implemented)
+## 12. Multiple activities, jointly optimized
 
-Radar nowcasting (MRMS ingestion, persistence, optical flow, pySTEPS, ConvLSTM), weather fusion,
-LambdaMART training on logged impressions, completion prediction, Gymnasium + Maskable PPO. See
-IMPLEMENTATION_PLAN.md for the order and data requirements.
+Each goal g (activity, duration, weekly target T_g, recovery r_g, daily limit, priority p_g ∈ {1,2,3},
+location, optional weather overrides) gets its own candidates (its location's forecast; location
+preferences with the goal's `limits_override`/`preferred_override` on top), its own ranker
+(activity-specific Bayesian posterior) and its own ensemble scenarios. One CP-SAT model chooses
+all sessions:
+
+```
+NoOverlap(busy_i over ALL goals)                         one person, no double-booking
+NoOverlap([start_i, end_i + r_g) for i ∈ g)  ∀g           recovery only within an activity
+Σ_{i∈g, day d} x_i ≤ max_per_day_g                        per-activity daily limit
+Σ_{i∈g} x_i + s_g ≥ T_g                                   per-goal slack
+Stage 1: minimize Σ_g w_g s_g,  w_g = (T+1)^(p_g − 1),  T = Σ_g T_g
+Stage 2: Σ_g w_g s_g ≤ stage-1 optimum; maximize U − λ·CVaR
+CVaR loss per scenario: L_w = Σ_g max(0, T_g − Σ_{i∈g} q_iw x_i)
+```
+
+The tier weights make strict priority ordering: one missing high-priority session outweighs any
+number of lower-priority ones, since w_{p+1} = (T+1)·w_p > T·w_p. Scenarios stay coherent across
+locations because member k of the GEFS ensemble is a single global model run. A location without
+ensemble data has its windows counted as unknown (washed out), with a plan note.
+
+Each window keeps its own per-member feasibility and utility as a snapshot (`scenario_q`,
+`scenario_u`), so risk reports, alternatives, what-if and replanning all re-evaluate the same
+scenarios. Verified against exhaustive enumeration: 30 seeded multi-goal instances (lexicographic)
+and 8 with CVaR.
+
+## 13. Google Calendar import → commitments
+
+With `calendar.events.readonly`, `events.list` (`singleEvents=true`, so recurring events expand
+into instances) runs for each selected calendar over [now − 1 day, now + horizon + 1 day].
+- **Key**: `calendar_id:event_id`, unique per instance, so re-imports upsert and never duplicate.
+- **Removed upstream**: events no longer returned inside the window are deleted locally.
+- **Failed calendar**: if a calendar can't be read, its previous snapshot is kept untouched.
+- **Blocking rules**: `transparency=transparent`, declined (`self.responseStatus=declined`),
+  `workingLocation` and `birthday` events don't block. Everything else blocks unless you mark it
+  excluded.
+- **All-day events**: midnight to midnight in the event's or calendar's timezone.
+- **freeBusy fallback**: without event access, freeBusy blocks become untitled "Busy" commitments.
+- **Planner input**: blocking, non-excluded commitments enter the planner as exact UTC busy
+  intervals, subtracted before buffers. Manual commitments keep their local date and time.
+- **After every sync**: accepted future sessions that now overlap a blocking commitment are
+  reported, and when anything changed a calendar-triggered replan runs. It can only *propose*.
+- **Read-only**: Google events are never modified by import, and titles are never sent to the LLM.
+
+## 14. Radar evaluation, fusion status, ranking pipeline
+
+- **Fusion**: `p = w·p_radar + (1−w)·p_forecast` with `w = 1 − lead/horizon`. This is an
+  **unvalidated heuristic**: no weights have been fitted to verification data. It is labelled
+  `validated: false` in the API.
+- **Frame categories**: observed / deterministic prediction (persistence, optical flow) /
+  probabilistic prediction (STEPS ensemble mean). These are shown separately in the UI.
+- **Historical evaluation** (`backend/evaluation/radar_eval.py`):
+  - data: archived MRMS frames every 10 min;
+  - per start time, each method sees only past frames;
+  - metrics against the observed frame at each lead: MAE, RMSE, POD/FAR/CSI at 0.5 and
+    2 mm/h, Brier score for ≥ 0.5 mm/h, and arrival-time error at the location;
+  - probabilities: the STEPS member fraction, or a 3 km neighbourhood fraction for the
+    deterministic methods.
+- **LambdaMART** (`backend/training/train_ranker.py`):
+  - one query group per plan; rows are only the candidates that were actually displayed;
+  - graded labels: completed 4, rated r, moved-to or added 3, accepted 2, shown 1,
+    moved-away or removed 0;
+  - chronological 80/20 split; metrics NDCG@3/5, MRR and pairwise accuracy against the
+    utility baseline;
+  - activates only with ≥ 40 informative groups, ≥ 8 validation groups and a validation
+    NDCG@3 gain ≥ 0.02.
+- **Thompson sampling** is **off by default** (`BANDIT_EXPLORATION=0`), because the simulation
+  showed no gain over greedy. The posterior mean is used.
+
+## Not implemented (by decision or data)
+
+Reinforcement learning (PPO, Gymnasium) is out of scope by decision. ConvLSTM nowcasting and the
+completion-probability model remain optional research extensions: they need archived radar
+training data and logged completion outcomes respectively.

@@ -28,12 +28,11 @@ UTILITY_VERSION = 1
 TENTATIVE_CONFIDENCE = 0.6  # utility multiplier for days without a forecast yet
 NEUTRAL = 0.5
 
-# Activity-specific weight multipliers (cycling is wind-sensitive; walking cares less about heat).
-ACTIVITY_PROFILES: dict[str, dict[str, float]] = {
-    "run": {"temperature": 1.0, "precipitation": 1.0, "wind": 1.0, "daylight": 1.0, "time_of_day": 1.0},
-    "walk": {"temperature": 0.8, "precipitation": 1.0, "wind": 0.7, "daylight": 1.0, "time_of_day": 1.0},
-    "cycle": {"temperature": 0.9, "precipitation": 1.2, "wind": 1.6, "daylight": 1.2, "time_of_day": 1.0},
-}
+# Activity-specific weight multipliers live in services/activities.py (custom activities: neutral).
+from .activities import CATALOG as _CATALOG
+from .activities import profile as activity_profile
+
+ACTIVITY_PROFILES: dict[str, dict[str, float]] = {k: v["profile"] for k, v in _CATALOG.items()}
 
 LABELS = {
     "temperature": "Temperature comfort",
@@ -108,7 +107,7 @@ class UtilityResult:
 
 
 def weights_for(preferred: PreferredConditions, activity: str) -> dict[str, float]:
-    profile = ACTIVITY_PROFILES.get(activity, ACTIVITY_PROFILES["run"])
+    profile = activity_profile(activity)
     base = {
         "temperature": preferred.temp_weight,
         "precipitation": preferred.rain_weight,

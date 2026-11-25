@@ -31,7 +31,24 @@ def current_user(
     db: DB,
     x_user_id: Annotated[str | None, Header()] = None,
     x_user_timezone: Annotated[str | None, Header()] = None,
+    authorization: Annotated[str | None, Header()] = None,
 ) -> User:
+    """`Authorization: Bearer <token>` always works. AUTH_MODE=dev additionally accepts the
+    development X-User-Id header (creates the user on first use); AUTH_MODE=token rejects it."""
+    from .config import get_settings
+    from .services import auth
+
+    if authorization and authorization.lower().startswith("bearer "):
+        try:
+            data = auth.read_token(authorization[7:].strip())
+        except auth.AuthError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from None
+        user = db.get(User, data["sub"])
+        if user is None or (user.token_version or 0) != data.get("ver"):
+            raise HTTPException(401, "Session is no longer valid; sign in again")
+        return user
+    if get_settings().auth_mode != "dev":
+        raise HTTPException(401, "Sign in required")
     if not x_user_id:
         raise HTTPException(401, "Missing X-User-Id header")
     user = db.scalar(select(User).where(User.auth_subject == x_user_id))

@@ -80,11 +80,23 @@ class OptCandidate:
     busy_start: int | None = None  # defaults to start_epoch
     busy_end: int | None = None  # defaults to end_epoch
     eligible: bool = True  # passed every hard weather/daylight limit
+    group: Any = None  # goal key for multi-activity plans (None = the single goal)
 
     @property
     def busy(self) -> tuple[int, int]:
         return (self.busy_start if self.busy_start is not None else self.start_epoch,
                 self.busy_end if self.busy_end is not None else self.end_epoch)
+
+
+@dataclass
+class GroupRule:
+    """Per-goal rules in a multi-activity plan. Recovery and the daily limit apply within the
+    goal only (activity-specific); overlap applies across all goals (one person)."""
+
+    target: int
+    max_per_day: int | None = None
+    recovery_minutes: int = 0
+    weight: int = 1  # stage-1 priority weight (tiered by the planner)
 
 
 @dataclass
@@ -94,6 +106,21 @@ class Constraints:
     recovery_minutes: int = 0
     horizon_start: int | None = None  # epoch seconds; sessions must start at/after
     horizon_end: int | None = None  # sessions must end at/before
+    groups: dict[Any, GroupRule] | None = None  # multi-goal; overrides target/max_per_day/recovery
+
+    def group_rules(self) -> dict[Any, GroupRule]:
+        if self.groups:
+            return self.groups
+        return {None: GroupRule(self.target, self.max_per_day, self.recovery_minutes, 1)}
+
+    @property
+    def total_target(self) -> int:
+        return sum(g.target for g in self.group_rules().values())
+
+
+def multi(groups: dict[Any, GroupRule], horizon_start: int | None = None, horizon_end: int | None = None) -> Constraints:
+    total = sum(g.target for g in groups.values())
+    return Constraints(total, None, 0, horizon_start, horizon_end, groups)
 
 
 @dataclass
@@ -149,14 +176,21 @@ class OptimizationResult:
 def validate_inputs(cands: list[OptCandidate], rules: Constraints, risk: ScenarioModel | None = None,
                     bonus: dict[int, float] | None = None) -> None:
     errors: list[str] = []
-    if not isinstance(rules.target, int) or rules.target < 0:
-        errors.append(f"target must be a non-negative integer (got {rules.target!r})")
-    if rules.recovery_minutes is None or rules.recovery_minutes < 0:
-        errors.append("recovery_minutes must be ≥ 0")
-    if rules.max_per_day is not None and rules.max_per_day < 1:
-        errors.append("max_per_day must be ≥ 1 or None")
+    G = rules.group_rules()
+    for gk, g in G.items():
+        label = "" if gk is None else f"goal {gk}: "
+        if not isinstance(g.target, int) or g.target < 0:
+            errors.append(f"{label}target must be a non-negative integer (got {g.target!r})")
+        if g.recovery_minutes is None or g.recovery_minutes < 0:
+            errors.append(f"{label}recovery_minutes must be ≥ 0")
+        if g.max_per_day is not None and g.max_per_day < 1:
+            errors.append(f"{label}max_per_day must be ≥ 1 or None")
+        if not isinstance(g.weight, int) or g.weight < 1:
+            errors.append(f"{label}weight must be a positive integer")
     seen: set[int] = set()
     for c in cands:
+        if c.group not in G:
+            errors.append(f"candidate {c.key}: unknown goal {c.group!r}")
         if c.key in seen:
             errors.append(f"duplicate candidate key {c.key}")
         seen.add(c.key)
@@ -193,14 +227,26 @@ def validate_inputs(cands: list[OptCandidate], rules: Constraints, risk: Scenari
 
 
 def conflict(a: OptCandidate, b: OptCandidate, rules: Constraints) -> str | None:
-    """Why `a` and `b` cannot both be scheduled, or None. Half-open intervals, in seconds."""
+    """Why `a` and `b` cannot both be scheduled, or None. Half-open intervals, in seconds.
+    Overlap is checked across all goals; recovery only between sessions of the same goal."""
     (a0, a1), (b0, b1) = a.busy, b.busy
     if a0 < b1 and b0 < a1:
         return "overlap (including preparation and travel)"
-    gap = rules.recovery_minutes * 60
+    if a.group != b.group:
+        return None
+    g = rules.group_rules().get(a.group)
+    rec = g.recovery_minutes if g else 0
+    gap = rec * 60
     if a.start_epoch < b.end_epoch + gap and b.start_epoch < a.end_epoch + gap:
-        return f"less than {rules.recovery_minutes} min recovery"
+        return f"less than {rec} min recovery"
     return None
+
+
+def _per_group_day(selected: list[OptCandidate]) -> dict[tuple[Any, str], list[int]]:
+    out: dict[tuple[Any, str], list[int]] = defaultdict(list)
+    for c in selected:
+        out[(c.group, c.day)].append(c.key)
+    return out
 
 
 def validate_schedule(
@@ -238,16 +284,16 @@ def validate_schedule(
             why = conflict(a, b, rules)
             if why:
                 add("overlap" if why.startswith("overlap") else "recovery", f"windows {a.key} and {b.key}: {why}", [a.key, b.key])
-    if rules.max_per_day is not None:
-        per_day: dict[str, list[int]] = defaultdict(list)
-        for c in selected:
-            per_day[c.day].append(c.key)
-        for day, ks in per_day.items():
-            if len(ks) > rules.max_per_day:
-                add("daily_limit", f"{len(ks)} sessions on {day} (limit {rules.max_per_day})", ks)
-    forced = sum(1 for c in selected if c.forced)
-    if len(selected) > max(rules.target, forced):
-        add("too_many", f"{len(selected)} sessions exceed the goal of {rules.target}", keys)
+    G = rules.group_rules()
+    for (gk, day), ks in _per_group_day(selected).items():
+        lim = G[gk].max_per_day if gk in G else None
+        if lim is not None and len(ks) > lim:
+            add("daily_limit", f"{len(ks)} sessions on {day} (limit {lim})", ks)
+    for gk, g in G.items():
+        mine = [c for c in selected if c.group == gk]
+        forced = sum(1 for c in mine if c.forced)
+        if len(mine) > max(g.target, forced):
+            add("too_many", f"{len(mine)} sessions exceed the goal of {g.target}", [c.key for c in mine])
     if pool is not None:
         chosen = set(keys)
         missing = [c.key for c in pool if c.forced and c.key not in chosen]
@@ -272,15 +318,13 @@ def lock_conflicts(cands: list[OptCandidate], rules: Constraints) -> list[dict[s
                 out.append({"code": "lock_overlap" if why.startswith("overlap") else "lock_recovery",
                             "message": f"Locked windows {a.key} and {b.key} can't both happen: {why}.",
                             "keys": [a.key, b.key], "constraint": "mandatory"})
-    if rules.max_per_day is not None:
-        per_day: dict[str, list[int]] = defaultdict(list)
-        for c in locked:
-            per_day[c.day].append(c.key)
-        for day, ks in per_day.items():
-            if len(ks) > rules.max_per_day:
-                out.append({"code": "lock_daily_limit",
-                            "message": f"{len(ks)} locked sessions on {day} exceed your limit of {rules.max_per_day} per day.",
-                            "keys": ks, "constraint": "mandatory"})
+    G = rules.group_rules()
+    for (gk, day), ks in _per_group_day(locked).items():
+        lim = G[gk].max_per_day if gk in G else None
+        if lim is not None and len(ks) > lim:
+            out.append({"code": "lock_daily_limit",
+                        "message": f"{len(ks)} locked sessions on {day} exceed your limit of {lim} per day.",
+                        "keys": ks, "constraint": "mandatory"})
     return out
 
 
@@ -294,12 +338,11 @@ def repair_locks(cands: list[OptCandidate], rules: Constraints, time_limit: floa
         for b in locked[i + 1:]:
             if conflict(a, b, rules):
                 m.add_bool_or([keep[a.key].Not(), keep[b.key].Not()])
-    if rules.max_per_day is not None:
-        by_day: dict[str, list[OptCandidate]] = defaultdict(list)
-        for c in locked:
-            by_day[c.day].append(c)
-        for group in by_day.values():
-            m.add(sum(keep[c.key] for c in group) <= rules.max_per_day)
+    G = rules.group_rules()
+    for (gk, _day), ks in _per_group_day(locked).items():
+        lim = G[gk].max_per_day if gk in G else None
+        if lim is not None:
+            m.add(sum(keep[k] for k in ks) <= lim)
     m.maximize(sum((len(locked) * SCALE + round(c.score * SCALE)) * keep[c.key] for c in locked))
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = time_limit
@@ -314,8 +357,22 @@ def repair_locks(cands: list[OptCandidate], rules: Constraints, time_limit: floa
 # ── Objective helpers ──────────────────────────────────────────────────────
 
 
-def scenario_losses(selected: list[int], risk: ScenarioModel, target: int) -> list[int]:
-    return [max(0, target - sum(risk.feasible.get(k, [0] * risk.members)[w] for k in selected)) for w in range(risk.members)]
+def scenario_losses(selected: list[int], risk: ScenarioModel, target: int | Constraints,
+                    groups_of: dict[int, Any] | None = None) -> list[int]:
+    """Per scenario: Σ_goals max(0, target_g − weather-OK sessions of goal g)."""
+    if isinstance(target, Constraints):
+        G = target.group_rules()
+    else:
+        G = {None: GroupRule(target)}
+    groups_of = groups_of or {}
+    out = []
+    for w in range(risk.members):
+        loss = 0
+        for gk, g in G.items():
+            ok = sum(risk.feasible.get(k, [0] * risk.members)[w] for k in selected if groups_of.get(k) == gk)
+            loss += max(0, g.target - ok)
+        out.append(loss)
+    return out
 
 
 def cvar_of(losses: list[float], probs: list[float], alpha: float) -> tuple[float, float]:
@@ -344,12 +401,19 @@ def evaluate(selected: list[int], pool: list[OptCandidate], rules: Constraints, 
     """Exact (unscaled) metrics of a schedule, used by every solver and baseline alike."""
     g = gains(pool, risk, bonus, expected)
     util = sum(g[k] for k in selected)
-    out: dict[str, Any] = {"scheduled": len(selected), "shortfall": max(rules.target - len(selected), 0),
-                           "utility": round(util, 6)}
+    groups_of = {c.key: c.group for c in pool}
+    G = rules.group_rules()
+    per = {gk: sum(1 for k in selected if groups_of.get(k) == gk) for gk in G}
+    shortfall = sum(max(G[gk].target - n, 0) for gk, n in per.items())
+    out: dict[str, Any] = {"scheduled": len(selected), "shortfall": shortfall, "utility": round(util, 6),
+                           "weighted_shortfall": sum(G[gk].weight * max(G[gk].target - n, 0) for gk, n in per.items())}
+    if len(G) > 1 or None not in G:
+        out["per_goal"] = {str(gk): {"scheduled": n, "target": G[gk].target, "shortfall": max(G[gk].target - n, 0)} for gk, n in per.items()}
     if risk is not None:
-        L = scenario_losses(selected, risk, rules.target)
+        L = scenario_losses(selected, risk, rules, groups_of)
         eta, cv = cvar_of(L, risk.probs(), risk.alpha)
         ok = [sum(risk.feasible.get(k, [0] * risk.members)[w] for k in selected) for w in range(risk.members)]
+        out["worst_case_loss"] = max(L) if L else 0
         out.update({"expected_scenario_shortfall": round(sum(p * x for p, x in zip(risk.probs(), L)), 6),
                     "expected_feasible_sessions": round(sum(p * n for p, n in zip(risk.probs(), ok)), 6),
                     "p_goal_met": round(sum(p for p, x in zip(risk.probs(), L) if x == 0), 6),
@@ -363,9 +427,11 @@ def objective_value(selected: list[OptCandidate], target: int) -> float:
     return (total - SHORTFALL_PENALTY * max(target - len(selected), 0)) / 1000
 
 
-def lexicographic_key(selected: list[OptCandidate], target: int) -> tuple[int, float]:
-    """Goal-first ordering: fewer unmet sessions first, then higher total utility."""
-    return (-max(target - len(selected), 0), round(sum(c.score for c in selected), 9))
+def lexicographic_key(selected: list[OptCandidate], target: int | Constraints) -> tuple[int, float]:
+    """Goal-first ordering: smaller (priority-weighted) shortfall first, then higher total utility."""
+    G = target.group_rules() if isinstance(target, Constraints) else {None: GroupRule(target)}
+    ws = sum(g.weight * max(g.target - sum(1 for c in selected if c.group == gk), 0) for gk, g in G.items())
+    return (-ws, round(sum(c.score for c in selected), 9))
 
 
 # ── Greedy baseline ────────────────────────────────────────────────────────
@@ -377,23 +443,22 @@ def greedy(cands: list[OptCandidate], rules: Constraints, bonus: dict[int, float
     conflicts = lock_conflicts(cands, rules)
     if conflicts:
         return OptimizationResult("greedy", "LOCK_CONFLICT", [], None, None, (time.perf_counter() - t0) * 1000,
-                                  rules.target, rules.target, [c["message"] for c in conflicts], lock_conflicts=conflicts)
+                                  rules.total_target, rules.total_target, [c["message"] for c in conflicts], lock_conflicts=conflicts)
     g = gains(cands, None, bonus, False)
+    G = rules.group_rules()
     chosen: list[OptCandidate] = [c for c in cands if c.forced]
-    for c in sorted((c for c in cands if not c.forced and c.eligible), key=lambda c: (-g[c.key], c.start_epoch)):
-        if len(chosen) >= rules.target:
-            break
+    for c in sorted((c for c in cands if not c.forced and c.eligible), key=lambda c: (-G[c.group].weight, -g[c.key], c.start_epoch)):
+        if sum(1 for x in chosen if x.group == c.group) >= G[c.group].target:
+            continue
         trial = chosen + [c]
-        if not [v for v in validate_schedule(trial, Constraints(max(rules.target, len(trial)), rules.max_per_day,
-                                                               rules.recovery_minutes, rules.horizon_start, rules.horizon_end))
-                if v["severity"] == "error"]:
+        if not [v for v in validate_schedule(trial, rules) if v["severity"] == "error" and v["code"] != "too_many"]:
             chosen.append(c)
     chosen.sort(key=lambda c: c.start_epoch)
     keys = [c.key for c in chosen]
     ev = evaluate(keys, cands, rules, None, bonus)
     return OptimizationResult(
-        solver="greedy", status="FEASIBLE", selected=keys, objective=objective_value(chosen, rules.target), best_bound=None,
-        runtime_ms=(time.perf_counter() - t0) * 1000, target=rules.target, shortfall=ev["shortfall"], utility=ev["utility"],
+        solver="greedy", status="FEASIBLE", selected=keys, objective=objective_value(chosen, rules.total_target), best_bound=None,
+        runtime_ms=(time.perf_counter() - t0) * 1000, target=rules.total_target, shortfall=ev["shortfall"], utility=ev["utility"],
         mode="greedy", violations=validate_schedule(chosen, rules, pool=cands),
     )
 
@@ -422,7 +487,7 @@ def solve(
     if conflicts:
         if not allow_lock_repair:
             return OptimizationResult("cp-sat", "LOCK_CONFLICT", [], None, None, (time.perf_counter() - t0) * 1000,
-                                      rules.target, rules.target, [c["message"] for c in conflicts], mode=mode,
+                                      rules.total_target, rules.total_target, [c["message"] for c in conflicts], mode=mode,
                                       lock_conflicts=conflicts)
         dropped, info = repair_locks(cands, rules, time_limit_seconds)
         reasons.append(f"Lock repair (authorized) unlocked {sorted(dropped)} to keep the most locks possible ({info['status']}).")
@@ -435,42 +500,49 @@ def solve(
             reasons.append(f"Locked window {c.key} breaks a hard weather or daylight limit; it is kept until you decide.")
     if not pool:
         return OptimizationResult("cp-sat", "NO_CANDIDATES", [], 0.0, None, (time.perf_counter() - t0) * 1000,
-                                  rules.target, rules.target, reasons, sorted(dropped), mode=mode, utility=0.0,
+                                  rules.total_target, rules.total_target, reasons, sorted(dropped), mode=mode, utility=0.0,
                                   lock_conflicts=conflicts)
 
     origin = min(c.busy[0] for c in pool)
     m = cp_model.CpModel()
     x = {c.key: m.new_bool_var(f"x{c.key}") for c in pool}
-    busy_iv, rec_iv = [], []
+    G = rules.group_rules()
+    busy_iv = []
+    rec_iv: dict[Any, list] = defaultdict(list)
     for c in pool:
         b0, b1 = c.busy
         busy_iv.append(m.new_optional_fixed_size_interval_var(b0 - origin, b1 - b0, x[c.key], f"b{c.key}"))
-        size = c.end_epoch - c.start_epoch + rules.recovery_minutes * 60
-        rec_iv.append(m.new_optional_fixed_size_interval_var(c.start_epoch - origin, size, x[c.key], f"r{c.key}"))
+        size = c.end_epoch - c.start_epoch + G[c.group].recovery_minutes * 60
+        rec_iv[c.group].append(m.new_optional_fixed_size_interval_var(c.start_epoch - origin, size, x[c.key], f"r{c.key}"))
         if c.forced:
             m.add(x[c.key] == 1)
         if (rules.horizon_start is not None and c.start_epoch < rules.horizon_start and not c.forced) or \
            (rules.horizon_end is not None and c.end_epoch > rules.horizon_end and not c.forced):
             m.add(x[c.key] == 0)
-    m.add_no_overlap(busy_iv)
-    m.add_no_overlap(rec_iv)
-    if rules.max_per_day is not None:
-        by_day: dict[str, list[OptCandidate]] = defaultdict(list)
-        for c in pool:
-            by_day[c.day].append(c)
-        for group in by_day.values():
-            m.add(sum(x[c.key] for c in group) <= rules.max_per_day)
+    m.add_no_overlap(busy_iv)  # one person: no overlap across any goals
+    for ivs in rec_iv.values():  # recovery only within the same goal/activity
+        m.add_no_overlap(ivs)
+    for (gk, _day), ks in _per_group_day(pool).items():
+        if G[gk].max_per_day is not None:
+            m.add(sum(x[k] for k in ks) <= G[gk].max_per_day)
+    short_g = {}
+    for gk, g in G.items():
+        mine = [c for c in pool if c.group == gk]
+        cnt = sum(x[c.key] for c in mine)
+        m.add(cnt <= max(g.target, sum(1 for c in mine if c.forced)))
+        short_g[gk] = m.new_int_var(0, g.target, f"short_{gk}")
+        m.add(cnt + short_g[gk] >= g.target)
     count = sum(x.values())
-    m.add(count <= max(rules.target, len(forced)))
-    shortfall = m.new_int_var(0, rules.target, "shortfall")
-    m.add(count + shortfall >= rules.target)
+    shortfall = sum(short_g.values())
+    weighted_short = sum(G[gk].weight * v for gk, v in short_g.items())
+    total_target = rules.total_target
 
     g = gains(pool, risk, bonus, expected_utility)
     gain = {k: round(v * SCALE) for k, v in g.items()}
     utility_term = sum(gain[c.key] * x[c.key] for c in pool)
 
     # Scenario CVaR terms (shared by every mode)
-    use_cvar = risk is not None and risk.weight > 0 and rules.target > 0
+    use_cvar = risk is not None and risk.weight > 0 and total_target > 0
     Q, risk_term, eta, L = 1, 0, None, []
     if use_cvar:
         uniform = risk.probabilities is None
@@ -478,12 +550,17 @@ def solve(
         Q = sum(w_int)
         R = round(SCALE * risk.weight)
         cz = round(R / (1 - risk.alpha))
-        eta = m.new_int_var(0, rules.target, "eta")
+        eta = m.new_int_var(0, total_target, "eta")
         z = []
         for w in range(risk.members):
-            l_w = m.new_int_var(0, rules.target, f"L{w}")
-            m.add(l_w >= rules.target - sum(risk.feasible.get(c.key, [0] * risk.members)[w] * x[c.key] for c in pool))
-            z_w = m.new_int_var(0, rules.target, f"z{w}")
+            parts = []
+            for gk, g in G.items():  # per-goal weather shortfall, summed: Σ_g max(0, target_g − OK_g)
+                l_wg = m.new_int_var(0, g.target, f"L{w}_{gk}")
+                m.add(l_wg >= g.target - sum(risk.feasible.get(c.key, [0] * risk.members)[w] * x[c.key] for c in pool if c.group == gk))
+                parts.append(l_wg)
+            l_w = m.new_int_var(0, total_target, f"L{w}")
+            m.add(l_w == sum(parts))
+            z_w = m.new_int_var(0, total_target, f"z{w}")
             m.add(z_w >= l_w - eta)
             z.append(z_w)
             L.append(l_w)
@@ -507,17 +584,17 @@ def solve(
 
     divisor = SCALE * Q
     if mode == "goal_first":
-        m.maximize(count)
-        st1 = run("1: maximize sessions")
+        m.minimize(weighted_short)
+        st1 = run("1: maximize sessions (priority-weighted)")
         if st1 not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             return _fallback(t0, pool, forced, rules, reasons, dropped, mode, stages, conflicts, calendar_busy,
                              f"Stage 1 returned {_status(solver, st1)}")
-        best_count = int(round(solver.objective_value))
+        best_short = int(round(solver.objective_value))
         lex_ok = st1 == cp_model.OPTIMAL
         if not lex_ok:
             reasons.append("Stage 1 hit the time limit: the session count is the best found, not proven maximal.")
         m.clear_objective()
-        m.add(count >= best_count)
+        m.add(weighted_short <= best_short)
         for c in pool:
             m.add_hint(x[c.key], solver.value(x[c.key]))
         m.maximize(Q * utility_term - risk_term)
@@ -528,7 +605,7 @@ def solve(
         lex_ok = lex_ok and st == cp_model.OPTIMAL
     else:
         w_short = round(SCALE * (LEGACY_PENALTY if mode == "penalty" else shortfall_weight))
-        m.maximize(Q * (utility_term - w_short * shortfall) - risk_term)
+        m.maximize(Q * (utility_term - w_short * weighted_short) - risk_term)
         st = run("single objective")
         if st not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             return _fallback(t0, pool, forced, rules, reasons, dropped, mode, stages, conflicts, calendar_busy,
@@ -559,7 +636,7 @@ def solve(
     return OptimizationResult(
         solver=name, status=status, selected=keys, objective=objective, best_bound=bound,
         gap=(abs(bound - objective) / max(abs(objective), 1e-9)) if status in ("OPTIMAL", "FEASIBLE") else None,
-        runtime_ms=(time.perf_counter() - t0) * 1000, target=rules.target, shortfall=ev["shortfall"], reasons=reasons,
+        runtime_ms=(time.perf_counter() - t0) * 1000, target=rules.total_target, shortfall=ev["shortfall"], reasons=reasons,
         dropped_locked=sorted(dropped), risk=risk_out, mode=mode, lexicographic_optimal=lex_ok if mode == "goal_first" else None,
         stages=stages, lock_conflicts=conflicts, violations=violations, utility=ev["utility"],
     )
@@ -571,7 +648,7 @@ def _fallback(t0, pool, forced, rules, reasons, dropped, mode, stages, conflicts
     reasons.append(f"{why}; keeping locked sessions only.")
     violations = validate_schedule(sel, rules, pool=pool, calendar_busy=calendar_busy)
     return OptimizationResult("cp-sat", "FALLBACK", [c.key for c in sel], None, None, (time.perf_counter() - t0) * 1000,
-                              rules.target, max(rules.target - len(sel), 0), reasons, sorted(dropped), mode=mode,
+                              rules.total_target, evaluate([c.key for c in sel], pool, rules)['shortfall'], reasons, sorted(dropped), mode=mode,
                               lexicographic_optimal=False if mode == "goal_first" else None, stages=stages,
                               lock_conflicts=conflicts, violations=violations,
                               utility=round(sum(c.score for c in sel), 6))

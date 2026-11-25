@@ -75,33 +75,58 @@ def cvar(loss: list[float], alpha: float) -> tuple[float, float]:
 ScenarioRisk = ScenarioModel
 
 
-def report(rows: dict[int, list[int | None]], selected: list[int], target: int, ens: Ensemble | None,
-           alpha: float, stats: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
-    if ens is None or not ens.size:
+def report(rows: dict[int, list[int | None]], selected: list[int], target: Any, ens: Ensemble | None,
+           alpha: float, stats: dict[int, dict[str, Any]] | None = None, groups_of: dict[int, Any] | None = None) -> dict[str, Any]:
+    """Scenario risk of a schedule. `target`: an int (one goal) or optimizer.Constraints (per-goal).
+
+    Frequencies are shares of ensemble members (uniform weights), not calibrated probabilities.
+    Unknown member values (missing data) count as washed out (conservative)."""
+    from .optimizer import Constraints, scenario_losses
+
+    M = len(next(iter(rows.values()))) if rows else 0
+    if M == 0:
         return {"method": "unavailable", "available": False, "alpha": alpha,
                 "reason": "No ensemble forecast is available, so weather risk can't be estimated. "
                           "The plan uses the single deterministic forecast."}
-    M = ens.size
-    sel_rows = [[1 if v == 1 else 0 for v in rows[k]] for k in selected]
-    L = losses(sel_rows, target, M)
+    rules = target if isinstance(target, Constraints) else Constraints(int(target))
+    G = rules.group_rules()
+    groups_of = groups_of or {}
+    scen = ScenarioModel({k: [1 if v == 1 else 0 for v in rows[k]] for k in selected if k in rows}, M, alpha)
+    L = scenario_losses(selected, scen, rules, groups_of)
     var, cv = cvar(L, alpha)
-    ok_counts = [target - x for x in L]
+    ok = [sum(scen.feasible.get(k, [0] * M)[m] for k in selected) for m in range(M)]
     hist: dict[int, int] = {}
-    for n in [sum(r[m] for r in sel_rows) for m in range(M)]:
+    for n in ok:
         hist[n] = hist.get(n, 0) + 1
     per = []
     for k in selected:
-        known = [v for v in rows[k] if v is not None]
+        known = [v for v in rows.get(k, []) if v is not None]
         per.append({"candidate_id": k, "p_feasible": round(sum(known) / len(known), 3) if known else None,
                     "coverage": round(len(known) / M, 3), **((stats or {}).get(k, {}))})
+    per_goal = None
+    if len(G) > 1 or None not in G:
+        per_goal = []
+        for gk, g in G.items():
+            mine = [k for k in selected if groups_of.get(k) == gk]
+            ok_g = [sum(scen.feasible.get(k, [0] * M)[m] for k in mine) for m in range(M)]
+            short_g = [max(0, g.target - n) for n in ok_g]
+            per_goal.append({"goal_id": gk, "target": g.target, "scheduled": len(mine),
+                             "expected_feasible_sessions": round(float(np.mean(ok_g)), 3),
+                             "expected_shortfall": round(float(np.mean(short_g)), 3),
+                             "cvar": round(cvar(short_g, alpha)[1], 3), "worst_case_loss": max(short_g),
+                             "goal_met_frequency": round(float(np.mean([x == 0 for x in short_g])), 3)})
+    meta = {"model": ens.model, "ensemble_snapshot_id": ens.snapshot_id, "retrieved_at": ens.retrieved_at,
+            "issued_at": getattr(ens, "issued_at", None)} if ens is not None else {}
+    freq = round(float(np.mean([x == 0 for x in L])), 3)
     return {
-        "method": "ensemble-cvar", "available": True, "alpha": alpha, "members": M, "model": ens.model,
-        "ensemble_snapshot_id": ens.snapshot_id, "retrieved_at": ens.retrieved_at, "attribution": ATTRIBUTION,
-        "scenario_probability": "1/M per member (ensemble members are exchangeable)",
-        "expected_shortfall": round(float(np.mean(L)), 3), "var": var, "cvar": round(cv, 3),
-        "p_goal_met": round(float(np.mean([x == 0 for x in L])), 3),
-        "expected_sessions_ok": round(float(np.mean(ok_counts)), 3),
+        "method": "ensemble-cvar", "available": True, "alpha": alpha, "members": M, **meta, "attribution": ATTRIBUTION,
+        "scenario_probability": "1/M per member (assumption: ensemble members are exchangeable)",
+        "calibration": "not validated — these are ensemble frequencies, not completion probabilities",
+        "expected_shortfall": round(float(np.mean(L)), 3), "var": var, "cvar": round(cv, 3), "worst_case_loss": max(L),
+        "goal_met_frequency": freq, "p_goal_met": freq,  # p_goal_met kept for backward compatibility
+        "expected_sessions_ok": round(float(np.mean(ok)), 3), "expected_feasible_sessions": round(float(np.mean(ok)), 3),
         "sessions_ok_distribution": [{"sessions": n, "members": c, "probability": round(c / M, 3)} for n, c in sorted(hist.items())],
+        "per_goal": per_goal,
         "sessions": per,
     }
 
@@ -109,7 +134,7 @@ def report(rows: dict[int, list[int | None]], selected: list[int], target: int, 
 # ── Objective profiles for alternative schedules ───────────────────────────
 
 PROFILES: dict[str, dict[str, Any]] = {
-    "balanced": {"label": "Balanced", "description": "Your preferences, moderate weather risk, keeps accepted runs when close."},
+    "balanced": {"label": "Balanced", "description": "Your preferences, moderate weather risk, keeps accepted sessions when close."},
     "weather_first": {"label": "Weather first", "description": "Only weather comfort counts; time of day is ignored."},
     "convenience_first": {"label": "Convenience first", "description": "Your preferred times and sooner days; weather risk ignored (hard limits still apply)."},
     "reliability_first": {"label": "Reliability first", "description": "Windows most likely to stay dry and calm across ensemble members; strongly risk-averse."},

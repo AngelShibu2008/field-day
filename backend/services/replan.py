@@ -30,7 +30,7 @@ from ..config import get_settings
 from ..db import SessionLocal
 from ..models import Plan, RecommendationImpression, ReplanningEvent, RiskEvaluation, User
 from . import ensemble, explain, optimizer, risk
-from .planner import build_plan, diff_plans, load_preferences
+from .planner import build_plan, diff_plans, goals_of, group_of, load_preferences, plan_rules
 
 log = logging.getLogger(__name__)
 
@@ -46,16 +46,14 @@ def expected_score(c: Any) -> float:
 
 
 def _scenario_model(db, plan: Plan, cands: list[Any]) -> Any:
+    """Scenario model from the snapshot stored with the new plan's candidates."""
     s = get_settings()
-    ens = ensemble.by_id(db, plan.ensemble_snapshot_id)
-    if ens is None:
+    if not cands or not all("scenario_q" in (c.display or {}) for c in cands):
         return None
-    from . import scenarios
-
-    limits, preferred = load_preferences(db, type("U", (), {"id": plan.user_id})(), plan.location)
-    mat = scenarios.evaluate(ens, [(c.id, c.start_epoch, c.end_epoch, c.features) for c in cands], limits, preferred, plan.goal.activity)
+    M = len(cands[0].display["scenario_q"])
     lam, _ = risk.profile_params(plan.profile or "balanced")
-    return optimizer.ScenarioModel(mat.feasible_matrix(), ens.size, s.cvar_alpha, lam, utilities=mat.utility_matrix())
+    return optimizer.ScenarioModel({c.id: [1 if v == 1 else 0 for v in c.display["scenario_q"]] for c in cands}, M,
+                                   s.cvar_alpha, lam, utilities={c.id: c.display.get("scenario_u") or [0.0] * M for c in cands})
 
 
 def schedule_metrics(db, plan: Plan, keys: list[int], by_id: dict[int, Any], target: int,
@@ -63,9 +61,10 @@ def schedule_metrics(db, plan: Plan, keys: list[int], by_id: dict[int, Any], tar
     """Exact metrics on the new forecast: expected utility (posterior mean), CVaR, modification cost."""
     cands = [by_id[k] for k in keys]
     pool = [optimizer.OptCandidate(c.id, c.start_epoch, c.end_epoch, c.display["local_date"],
-                                   min(max(expected_score(c), 0.0), 1.0), False, None, None, c.eligible) for c in cands]
+                                   min(max(expected_score(c), 0.0), 1.0), False, None, None, c.eligible,
+                                   group_of(plan, c)) for c in cands]
     scen = _scenario_model(db, plan, cands)
-    ev = optimizer.evaluate(keys, pool, optimizer.Constraints(target), scen)
+    ev = optimizer.evaluate(keys, pool, target, scen)
     lam = scen.weight if scen is not None else 0.0
     mod_cost = sum(v for k, v in kept_bonus.items() if k not in keys)
     modified = len(accepted_keys - set(keys))
@@ -82,7 +81,8 @@ def discard(db, plan: Plan) -> None:
 
 
 def replan(db, user: User, plan: Plan, *, trigger: str = "manual", expected_version: int | None = None,
-           idempotency_key: str | None = None, allow_lock_repair: bool = False) -> dict[str, Any]:
+           idempotency_key: str | None = None, allow_lock_repair: bool = False,
+           refresh_weather: bool = True) -> dict[str, Any]:
     s = get_settings()
     if idempotency_key:
         prior = db.scalar(select(ReplanningEvent).where(ReplanningEvent.user_id == user.id,
@@ -95,16 +95,17 @@ def replan(db, user: User, plan: Plan, *, trigger: str = "manual", expected_vers
         raise ReplanConflict(f"Plan is at version {plan.version}, not {expected_version}.")
     with _lock(plan.id):
         now = datetime.now(timezone.utc).timestamp()
-        new = build_plan(db, user, plan.location, plan.goal, parent=plan, status="proposed", force_refresh=True,
+        new = build_plan(db, user, plan.location, plan.goal, parent=plan, status="proposed", force_refresh=refresh_weather,
+                         goals=[g for g in goals_of(plan) if g.active] or [plan.goal],
                          profile=plan.profile or "balanced", allow_lock_repair=allow_lock_repair)
-        by_window = {(c.start_epoch, c.end_epoch): c for c in new.candidates}
+        by_window = {(c.goal_id or new.goal_id, c.start_epoch, c.end_epoch): c for c in new.candidates}
         by_id = {c.id: c for c in new.candidates}
         violations, conflicts, current_ids = [], [], []
         for sess in sorted(plan.sessions, key=lambda x: x.candidate.start_epoch):
             c = sess.candidate
             if c.start_epoch <= now:
                 continue
-            nc = by_window.get((c.start_epoch, c.end_epoch))
+            nc = by_window.get((sess.goal_id or c.goal_id or plan.goal_id, c.start_epoch, c.end_epoch))
             if nc is None or not nc.eligible:
                 item = {"session_id": sess.id, "when": explain.when(c.display), "locked": sess.locked,
                         "violations": (nc.violations if nc is not None else ["no longer in your availability"])}
@@ -114,7 +115,7 @@ def replan(db, user: User, plan: Plan, *, trigger: str = "manual", expected_vers
                 continue
             current_ids.append(nc.id)
         past_ids = [x.candidate_id for x in new.sessions if x.candidate.start_epoch <= now]
-        target = plan.goal.sessions_per_week
+        target = plan_rules(new)
         _, beta = risk.profile_params(plan.profile or "balanced")
         accepted = {k for k in current_ids}
         kept_bonus = {k: risk.stability_bonus((by_id[k].start_epoch - now) / 3600, beta) for k in accepted} if plan.status == "accepted" else {}
@@ -231,13 +232,38 @@ def tick(now: float | None = None) -> list[dict[str, Any]]:
     return results
 
 
+def calendar_tick(now: float | None = None) -> list[dict[str, Any]]:
+    """Re-sync connected Google Calendars whose last sync is older than CALENDAR_SYNC_INTERVAL_SECONDS.
+    Changes trigger conflict detection and (proposed, never applied) calendar replans."""
+    from ..models import CalendarConnection, as_utc
+    from . import calendar_sync
+
+    s = get_settings()
+    now = now or datetime.now(timezone.utc).timestamp()
+    out = []
+    with SessionLocal() as db:
+        for conn in db.scalars(select(CalendarConnection).where(CalendarConnection.status == "connected")):
+            last = as_utc(conn.last_sync_at).timestamp() if conn.last_sync_at else 0
+            if now - last < s.calendar_sync_interval_seconds:
+                continue
+            user = db.get(User, conn.user_id)
+            try:
+                r = calendar_sync.sync_now(db, user)
+                out.append({"user_id": user.id, "changed": r["changed"], "conflicts": len(r["conflicts"])})
+            except Exception as exc:  # the last snapshot is kept; try again next interval
+                db.rollback()
+                log.warning("Background calendar sync for user %s failed: %s", conn.user_id, type(exc).__name__)
+    return out
+
+
 def start_worker(stop: threading.Event) -> threading.Thread:
     def loop():
         while not stop.wait(60):
-            try:
-                tick()
-            except Exception:
-                log.exception("background tick failed")
+            for job in (tick, calendar_tick):
+                try:
+                    job()
+                except Exception:
+                    log.exception("background %s failed", job.__name__)
 
     t = threading.Thread(target=loop, name="replan-worker", daemon=True)
     t.start()

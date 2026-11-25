@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from .config import get_settings
 from .db import init_db
-from .routes import assistant, calendar, monitoring, plans, preferences, radar, setup
+from .routes import assistant, auth, calendar, monitoring, plans, preferences, radar, setup, timeline
 from .services.assistant.llm import AssistantUnavailable
 from .services.assistant.proposals import ProposalError
 from .services.google_calendar import CalendarError
@@ -76,15 +76,18 @@ def health():
         "google_calendar_configured": settings.google_configured,
         "nws_alerts_configured": bool(settings.nws_user_agent.strip()),
         "planning_horizon_days": settings.planning_horizon_days,
+        "auth_mode": settings.auth_mode,
         "forecast_days": settings.weather_forecast_days,
     }
 
 
+app.include_router(auth.router)
 app.include_router(setup.router)
 app.include_router(plans.router)
 app.include_router(preferences.router)
 app.include_router(radar.router)
 app.include_router(monitoring.router)
+app.include_router(timeline.router)
 app.include_router(assistant.router)
 app.include_router(calendar.router)
 app.include_router(calendar.callback_router)

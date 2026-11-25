@@ -71,7 +71,7 @@ def choose_window(plan: Plan, session: PlannedSession, req: ChangeRequest, db: S
         return planner.usable_candidate(db, plan, req.candidate_id, others)
     pool = [
         c for c in plan.candidates
-        if c.eligible and c.id != current.id and c.start_epoch > now and planner.compatible(c, others, plan.goal)
+        if c.eligible and c.id != current.id and c.start_epoch > now and planner.compatible(c, others, plan)
         and (not req.same_day or c.display["local_date"] == current.display["local_date"])
     ]
     if req.criterion in ("warmer", "drier", "calmer"):
@@ -158,12 +158,39 @@ def propose(db: Session, user: User, req: ChangeRequest, source: str = "assistan
         before = {k: (limits.model_dump() | preferred.model_dump())[k] for k in changes}
         payload.update(location_id=loc.id, changes=changes, before=before)
         summary = "Change " + ", ".join(f"{k.replace('_', ' ')} from {before[k]} to {v}" for k, v in changes.items()) + "."
+    elif req.kind == "create_goal":
+        from ...schemas import GoalIn
+        from ..activities import info, label, normalize
+
+        if not req.activity:
+            raise ProposalError("An activity name is required.", 422)
+        key = normalize(req.activity)
+        d = info(key)
+        body = GoalIn(activity=key, duration_minutes=req.duration_minutes or d["duration"],
+                      sessions_per_week=req.sessions_per_week or d["per_week"],
+                      separate_days=req.separate_days if req.separate_days is not None else d["separate_days"],
+                      min_gap_minutes=req.min_gap_minutes if req.min_gap_minutes is not None else d["recovery"],
+                      priority=req.priority or 2)
+        existing = db.scalar(select(Goal).where(Goal.user_id == user.id, Goal.active.is_(True), Goal.activity == key))
+        if existing is not None:
+            raise ProposalError(f"You already have a {label(key).lower()} goal; change it instead.", 409)
+        payload.update(goal=body.model_dump())
+        level = {1: "low", 2: "normal", 3: "high"}[body.priority]
+        summary = f"Add {label(key).lower()}: {body.sessions_per_week}× {body.duration_minutes} min per week, {level} priority."
     else:  # update_goal
         changes = {k: v for k, v in req.model_dump().items() if k in GOAL_FIELDS and v is not None}
         if not changes:
             raise ProposalError("No goal changes were given.", 422)
         GoalPatch(**changes)  # validation
-        goal = db.scalar(select(Goal).where(Goal.user_id == user.id, Goal.active.is_(True)).order_by(Goal.id).limit(1))
+        q = select(Goal).where(Goal.user_id == user.id, Goal.active.is_(True))
+        goal = None
+        if req.goal_id is not None:
+            goal = db.scalar(q.where(Goal.id == req.goal_id))
+        elif req.activity:
+            from ..activities import normalize
+
+            goal = db.scalar(q.where(Goal.activity == normalize(req.activity)))
+        goal = goal or db.scalar(q.order_by(Goal.id).limit(1))
         if goal is None:
             raise ProposalError("No active goal.", 404)
         before = {k: getattr(goal, k) for k in changes}
@@ -215,6 +242,16 @@ def apply(db: Session, user: User, proposal: AssistantProposal) -> AssistantProp
                 db.add(row)
             row.limits, row.preferred = new_limits.model_dump(), new_pref.model_dump()
             result = {"location_id": loc.id}
+        elif proposal.kind == "create_goal":
+            from ...schemas import GoalIn
+
+            body = GoalIn(**p["goal"])
+            if db.scalar(select(Goal).where(Goal.user_id == user.id, Goal.active.is_(True), Goal.activity == body.activity)):
+                raise ProposalError("That activity already has a goal.")
+            goal = Goal(user_id=user.id, **body.model_dump())
+            db.add(goal)
+            db.flush()
+            result = {"goal_id": goal.id}
         else:
             goal = db.get(Goal, p["goal_id"])
             for k, v in p["changes"].items():

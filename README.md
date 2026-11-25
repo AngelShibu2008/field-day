@@ -4,14 +4,15 @@ We are building an intelligent calendar/planner that suggests how to schedule or
 
 ## What works today
 
-- **Weather**: real WeatherAPI forecasts (retries, rate limiting, validation, stale fallback), Open-Meteo GFS ensemble (31 members) for uncertainty, NOAA MRMS radar for the next 1–2 hours, NWS alerts
-- **Candidates**: weekly availability, dated commitments, Google Calendar busy time, buffers, recovery; windows every 15 minutes with hard weather/daylight limits over the whole session; radar-fused rain probability for imminent windows
-- **Ranking**: transparent utility with exact contributions → personalized Bayesian pairwise model (learns from quick A/B questions and run outcomes, with uncertainty) and safe Thompson-sampling exploration
-- **Scheduling**: OR-Tools CP-SAT, goal-first lexicographic (most runs first, then quality), CVaR weather risk over ensemble scenarios, stability-aware replanning that only proposes changes worth making; greedy and other baselines plus an independent validator
-- **Screens**: Today (with "did you go?" feedback), Plan, **Radar** (animated observed → predicted map, motion vectors, point nowcast, alerts), **Insights** (week calendar + five alternative strategies, weather risk + solver comparison + re-check, "why these times" + what-if, preference learning), You
-- Optional Google Calendar sync and Gemini assistant; scheduling decisions never come from the LLM
+- **Several activities at once**: running, walking, cycling, hiking, tennis, outdoor workouts, photography or anything you type. Each has its own frequency, duration, recovery, priority, location and weather limits, and all are planned together with no double-booking.
+- **Your calendar**: import Google Calendar events (read-only, with titles) as commitments, Sync Now from the Plan tab, ignore individual events, add manual commitments. Imported changes trigger conflict checks and a proposed new plan.
+- **Weather**: WeatherAPI forecasts, the Open-Meteo GFS ensemble (31 members) for uncertainty, live NOAA MRMS radar with persistence, optical-flow and pySTEPS ensemble nowcasts, and NWS alerts.
+- **Ranking**: transparent utility, then activity-specific Bayesian preferences learned from quick A/B questions and outcomes. Thompson sampling exploration is available but off by default.
+- **Scheduling**: OR-Tools CP-SAT, goal-first lexicographic with priority tiers, CVaR weather risk, stability-aware replanning that only proposes worthwhile changes, and an independent validator.
+- **Screens**: Today (unified timeline and "did you do it?" feedback), Plan (activities, calendar import, commitments), Radar (observed vs predicted, motion, per-activity rain risk), Insights (week calendar, alternatives, risk, explanations, learned preferences), You (preferences, connected accounts, privacy).
+- **Optional extras**: a Gemini assistant (language only), email + password accounts (`AUTH_MODE=token`), and Alembic migrations.
 
-Still planned or blocked (see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)): pySTEPS ensemble nowcasts and LightGBM (need `libomp` on macOS), Alembic migrations, real authentication, Phase 6 research models (completion model, LambdaMART training, ConvLSTM, PPO).
+Not included: reinforcement learning (out of scope). Data-dependent: LambdaMART activation, ConvLSTM and completion prediction (see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)).
 
 ## Run it
 
@@ -20,7 +21,9 @@ Still planned or blocked (see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)):
 python3 -m venv backend/.venv && source backend/.venv/bin/activate
 pip install -r backend/requirements.txt
 cp backend/.env.example backend/.env      # add your WEATHERAPI_KEY
+python -m backend.migrate                 # optional locally; required before production starts
 python -m backend.dev                     # http://localhost:8000, docs at /docs
+# optional: pySTEPS / LightGBM (see backend/requirements-research.txt for the macOS OpenMP setup)
 
 # frontend
 pnpm install && pnpm dev                  # http://localhost:8443
@@ -31,6 +34,8 @@ pip install pytest && python -m pytest
 # evaluations (seeded; labelled SYNTHETIC / SIMULATED)
 python -m backend.evaluation.solver_benchmark --instances 40 --seed 11
 python -m backend.evaluation.preference_sim --users 50 --questions 10 --rounds 40
+python -m backend.evaluation.preference_sim --profiles --seeds 5
+python -m backend.evaluation.radar_eval --lat 47.61 --lon -122.33 --start 2026-11-24T17:00 --hours 3  # REAL archive
 ```
 
 ## Documentation

@@ -70,10 +70,12 @@ def why_not_selected(
         why = conflict(candidate, s, rules)
         if why:
             return f"{why} with {labels.get(s.key, 'another session')}"
-    if rules.max_per_day is not None:
-        same_day = [s for s in selected if s.day == candidate.day]
-        if len(same_day) >= rules.max_per_day:
-            return f"{labels.get(same_day[0].key, 'another session')} already uses this day's limit of {rules.max_per_day}"
-    if len(selected) >= rules.target:
+    g = rules.group_rules().get(candidate.group)
+    mine = [s for s in selected if s.group == candidate.group]
+    if g is not None and g.max_per_day is not None:
+        same_day = [s for s in mine if s.day == candidate.day]
+        if len(same_day) >= g.max_per_day:
+            return f"{labels.get(same_day[0].key, 'another session')} already uses this day's limit of {g.max_per_day}"
+    if g is not None and len(mine) >= g.target:
         return "the weekly goal is already met by a combination with a higher total score"
     return "not part of the highest-scoring feasible combination"

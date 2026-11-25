@@ -285,3 +285,55 @@ def test_tools_never_expose_calendar_details(api, user_headers):
         out = tools.run(tools.ToolContext(db, user, []), "get_calendar_availability", {"days": 3})
     assert set(out) == {"weekly_availability", "commitments", "google_calendar", "calendar_busy"}
     assert all(set(b) == {"from", "to"} for b in out["calendar_busy"])
+
+
+def test_parse_goals_multi_activity_quote_verified_and_confirmed(api, user_headers):
+    h = user_headers
+    setup_user(api, h)  # existing goal: run
+    message = "I want to play tennis twice a week, tennis matters most, and run 4 times. Maybe kayaking too."
+    parsed = {"goals": [
+        {"activity": "tennis", "activity_quote": "play tennis", "sessions_per_week": 2, "sessions_per_week_quote": "twice a week",
+         "priority": "high", "priority_quote": "tennis matters most"},
+        {"activity": "run", "activity_quote": "run 4 times", "sessions_per_week": 4, "sessions_per_week_quote": "run 4 times",
+         "duration_minutes": 50, "duration_quote": "50 minute runs"},  # invented duration
+        {"activity": "kayaking", "activity_quote": "kayaking"},
+        {"activity": "golf", "activity_quote": "golf on sundays"},  # not in the message at all
+    ], "clarifications_needed": ["How long should kayaking sessions be?"]}
+    llm.set_provider(FakeLLM(text(json.dumps(parsed))))
+    r = api.post("/api/assistant/parse-goals", json={"text": message}, headers=h).json()
+    acts = {g["activity"]: g for g in r["goals"]}
+    assert set(acts) == {"tennis", "run", "kayaking"}  # golf dropped (unquoted)
+    assert acts["tennis"] == {"activity": "tennis", "sessions_per_week": 2, "priority": 3}
+    assert "duration_minutes" not in acts["run"]
+    kinds = sorted(p["kind"] for p in r["proposals"])
+    assert kinds == ["create_goal", "create_goal", "update_goal"]
+    assert len(api.get("/api/goals", headers=h).json()) == 1  # nothing applied yet
+    for p in r["proposals"]:
+        assert api.post(f"/api/assistant/proposals/{p['id']}/confirm", headers=h).json()["status"] == "applied"
+    goals = {g["activity"]: g for g in api.get("/api/goals", headers=h).json()}
+    assert goals["tennis"]["priority"] == 3 and goals["tennis"]["sessions_per_week"] == 2
+    assert goals["run"]["sessions_per_week"] == 4 and goals["kayaking"]["activity_label"] == "Kayaking"
+
+
+def test_assistant_tools_never_see_calendar_titles(api, user_headers):
+    """Imported event titles stay out of every tool result the model can read."""
+    from backend.services.assistant import tools
+
+    h = user_headers
+    setup_user(api, h)
+    api.post("/api/availability/exceptions", json={"date": "2030-01-02", "start_local": "09:00", "end_local": "10:00",
+                                                   "kind": "blocked", "note": "Therapy appointment"}, headers=h)
+    from backend.db import SessionLocal
+    from backend.models import AvailabilityException, User
+    from sqlalchemy import select
+
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.auth_subject == h["X-User-Id"]))
+        db.add(AvailabilityException(user_id=user.id, date=__import__("datetime").date(2030, 1, 3), start_local="09:00",
+                                     end_local="10:00", kind="blocked", source="google", title="Secret interview",
+                                     start_epoch=1893650400, end_epoch=1893654000))
+        db.commit()
+        ctx = tools.ToolContext(db, user, [])
+        blob = json.dumps([tools.run(ctx, name, {}) for name in ("get_calendar_availability", "get_user_preferences", "get_exercise_goals")],
+                          default=str)
+    assert "Secret interview" not in blob and "Therapy appointment" not in blob

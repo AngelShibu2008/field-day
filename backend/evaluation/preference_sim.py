@@ -128,9 +128,65 @@ def main() -> None:
     ap.add_argument("--questions", type=int, default=10)
     ap.add_argument("--rounds", type=int, default=40)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--profiles", action="store_true", help="activity-specific evaluation over archetypes and seeds")
+    ap.add_argument("--seeds", type=int, default=5)
     a = ap.parse_args()
+    if a.profiles:
+        print(json.dumps(run_activity_profiles(a.seeds, a.questions), indent=2))
+        return
     print(json.dumps({"label": "SIMULATED (synthetic users)", "calibration": run_calibration(a.users, a.questions, a.seed),
                       "bandit": run_bandit(a.users, a.rounds, a.seed)}, indent=2))
+
+
+
+# ── Activity-specific personalization (multiple profiles × seeds) ───────────
+
+# Simulated archetypes: θ* per activity (weights on temperature, precipitation, wind, daylight,
+# morning, midday, afternoon, evening), before per-user noise. SIMULATED, not measured.
+PROFILES = {
+    "heat-averse runner": {"run": [3, 2, 1, 0.5, 2, -1, -1, 0.5]},
+    "wind-sensitive tennis player": {"tennis": [1, 3, 4, 1, 0, 1, 1, 0.5]},
+    "rain-tolerant walker": {"walk": [2, 0.3, 0.5, 1, 1, 1, 0, 0]},
+    "evening photographer": {"photography": [0.5, 3, 1, 3, -1, -1, 0, 3]},
+}
+
+
+def run_activity_profiles(seeds: int = 5, questions: int = 10, seed0: int = 100) -> dict:
+    """Per simulated user: two activities with different hidden preferences (an archetype for each).
+    Compare (a) activity-specific posteriors (what fieldday does) with (b) one pooled posterior,
+    each trained on the same answers (questions per activity), on held-out pairs per activity."""
+    from itertools import combinations
+
+    archetypes = [(a, np.array(w, dtype=float)) for prof in PROFILES.values() for a, w in prof.items()]
+    pairs = list(combinations(range(len(archetypes)), 2))
+    results = {"specific": [], "pooled": [], "prior_only": []}
+    for s in range(seeds):
+        for i, j in pairs:
+            rng = np.random.default_rng(seed0 + 1000 * s + 10 * i + j)
+            acts = [archetypes[i], archetypes[j]]
+            thetas = [w + rng.normal(0, 0.5, P.D) for _, w in acts]
+            data = []
+            for k, theta in enumerate(thetas):
+                X = random_phis(rng, 2 * questions)
+                diffs = X[:questions] - X[questions:]
+                obs = []
+                for d in diffs:
+                    win = rng.random() < float(P._sigmoid(np.array(theta @ d)))
+                    obs.append((d if win else -d).tolist())
+                test = random_phis(rng, 300) - random_phis(rng, 300)
+                data.append((obs, test))
+            pooled = P.Observations(diffs=[d for obs, _ in data for d in obs], weights=[1.0] * sum(len(o) for o, _ in data))
+            post_pooled = P.fit(flat_prior(), pooled)
+            for k, theta in enumerate(thetas):
+                obs, test = data[k]
+                post_k = P.fit(flat_prior(), P.Observations(diffs=obs, weights=[1.0] * len(obs)))
+                results["specific"].append(pairwise_accuracy(post_k.theta, theta, test))
+                results["pooled"].append(pairwise_accuracy(post_pooled.theta, theta, test))
+                results["prior_only"].append(0.5)
+    return {"label": "SIMULATED users (archetypes + noise)", "archetypes": list(PROFILES), "seeds": seeds,
+            "questions_per_activity": questions, "users": seeds * len(pairs),
+            "held_out_pairwise_accuracy": {k: {"mean": round(float(np.mean(v)), 4), "sd": round(float(np.std(v)), 4), "n": len(v)}
+                                           for k, v in results.items()}}
 
 
 if __name__ == "__main__":

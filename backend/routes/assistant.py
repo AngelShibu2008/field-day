@@ -83,6 +83,13 @@ def parse_preferences(body: TextIn, user: CurrentUser, db: DB):
     return agent.parse_preferences(db, user, body.text)
 
 
+@router.post("/parse-goals")
+def parse_goals(body: TextIn, user: CurrentUser, db: DB):
+    """Multi-activity goals from free text; each becomes a proposal you confirm."""
+    llm.limiter.check(user.id)
+    return agent.parse_goals(db, user, body.text)
+
+
 @router.post("/parse-feedback")
 def parse_feedback(body: FeedbackTextIn, user: CurrentUser, db: DB):
     llm.limiter.check(user.id)

@@ -117,14 +117,45 @@ def test_missing_data_propagates_through_advection():
     assert all(0 <= e["coverage"] <= 1 for e in s["series"])
 
 
-def test_steps_reports_unavailable_without_pysteps():
+def test_steps_ensemble_or_clean_unavailability():
+    """With pySTEPS: a real stochastic ensemble (members, quantiles, member-fraction exceedance).
+    Without it: a clean NowcastUnavailable. Exactly one branch runs, nothing is skipped."""
+    frames = blob_frames(n=61, velocity_ms=(10.0, 0.0), start_cell=(30, 10), count=4, peak=8, sigma=5)
     try:
         import pysteps  # noqa: F401
-        pytest.skip("pySTEPS installed; covered by the STEPS test instead")
     except ImportError:
-        pass
-    with pytest.raises(nowcast.NowcastUnavailable):
-        nowcast.steps_ensemble(blob_frames(), 30, 5)
+        with pytest.raises(nowcast.NowcastUnavailable):
+            nowcast.steps_ensemble(frames, 30, 5)
+        return
+    nc_ = nowcast.steps_ensemble(frames, 30, 6, seed=3)
+    assert nc_.grids.shape == (6, 3, 61, 61) and nc_.members == 6 and nc_.leads_min == [10, 20, 30]
+    s = nowcast.point_summary(nc_, 0.5)
+    first = s["series"][0]
+    assert first["exceedance_kind"] == "fraction of ensemble members"
+    assert first["quantiles_mmh"][0] <= first["quantiles_mmh"][1] <= first["quantiles_mmh"][2]
+    again = nowcast.steps_ensemble(frames, 30, 6, seed=3)
+    assert np.allclose(np.nan_to_num(again.grids), np.nan_to_num(nc_.grids))  # seeded → reproducible
+
+
+def test_ensemble_endpoint_computes_in_background(api, user_headers):
+    import time
+
+    frames = blob_frames(n=41, velocity_ms=(8.0, 0.0), start_cell=(20, 8), count=4, peak=8, sigma=4, start_epoch=now_epoch() - 1800)
+    provider.set_provider(provider.FixtureRadarProvider(frames))
+    loc, _ = setup_user(api, user_headers)
+    first = api.get(f"/api/nowcast/{loc['id']}/ensemble", headers=user_headers).json()
+    try:
+        import pysteps  # noqa: F401
+    except ImportError:
+        assert first["available"] is False and "pySTEPS" in first["reason"]
+        return
+    assert first["available"] is False and first["computing"] is True
+    for _ in range(120):
+        time.sleep(0.5)
+        r = api.get(f"/api/nowcast/{loc['id']}/ensemble", headers=user_headers).json()
+        if r["available"]:
+            break
+    assert r["available"] and r["methods"]["steps"]["members"] == 20
 
 
 def test_mrms_provider_lists_downloads_once_and_decodes(api, user_headers, tmp_path, monkeypatch):
@@ -194,6 +225,11 @@ def test_radar_fusion_makes_imminent_wet_windows_ineligible(api, user_headers, m
                          start_epoch=now_epoch() - 1200)
     provider.set_provider(provider.FixtureRadarProvider(frames))
     loc, goal = setup_user(api, user_headers, start="00:00", end="23:59")
+    # independent of the time of day: no daylight requirement, so windows exist in the next hour
+    prefs = api.get(f"/api/locations/{loc['id']}/preferences", headers=user_headers).json()
+    prefs["limits"]["require_daylight"] = False
+    assert api.put(f"/api/locations/{loc['id']}/preferences", json={"limits": prefs["limits"], "preferred": prefs["preferred"]},
+                   headers=user_headers).status_code == 200
     body = {"location_id": loc["id"], "goal_id": goal["id"], "limit": 500, "include_ineligible": True}
     out = api.post("/api/candidates/generate", json=body, headers=user_headers).json()["candidates"]
     soon = [c for c in out if c["features"].get("radar_p_rain") is not None]
@@ -202,3 +238,71 @@ def test_radar_fusion_makes_imminent_wet_windows_ineligible(api, user_headers, m
     near = [c for c in soon if c["features"]["radar_weight"] > 0.6]
     for c in near:
         assert not c["eligible"] and any("radar nowcast" in v for v in c["violations"])
+
+
+def test_radar_evaluation_pipeline_on_synthetic_sequence():
+    """SYNTHETIC: a cell moving 10 m/s east; optical flow should beat persistence at 30+ min."""
+    from backend.evaluation.radar_eval import evaluate_sequence
+
+    frames = blob_frames(n=61, velocity_ms=(10.0, 0.0), start_cell=(30, 5), count=9, peak=8, sigma=4)
+    res = evaluate_sequence(frames, 30, ["persistence", "optical_flow", "steps"])
+    assert res["cases"] > 0
+    pe = {r["lead_min"]: r for r in res["methods"]["persistence"]["by_lead"]}
+    of = {r["lead_min"]: r for r in res["methods"]["optical_flow"]["by_lead"]}
+    assert set(pe) == set(of) and 30 in of
+    assert of[30]["mae"] < pe[30]["mae"] and of[30]["csi_0.5"] > pe[30]["csi_0.5"]
+    for r in of.values():
+        assert 0 <= r["brier_0.5"] <= 1 and (r["far_0.5"] is None or 0 <= r["far_0.5"] <= 1)
+    try:
+        import pysteps  # noqa: F401
+    except ImportError:
+        assert res["methods"]["steps"]["available"] is False
+
+
+def test_radar_session_risks_per_activity(api, user_headers):
+    frames = blob_frames(n=61, velocity_ms=(0.0, 0.0), start_cell=(30, 30), count=3, peak=10, sigma=8, start_epoch=now_epoch() - 1200)
+    provider.set_provider(provider.FixtureRadarProvider(frames))
+    h = user_headers
+    loc, goal = setup_user(api, h, start="00:00", end="23:59")
+    prefs = api.get(f"/api/locations/{loc['id']}/preferences", headers=h).json()
+    prefs["limits"]["require_daylight"] = False
+    prefs["limits"]["max_rain_chance"] = 100  # let a window be planned so we can inspect its radar risk
+    api.put(f"/api/locations/{loc['id']}/preferences", json={"limits": prefs["limits"], "preferred": prefs["preferred"]}, headers=h)
+    api.post("/api/plans", json={"location_id": loc["id"], "goal_id": goal["id"]}, headers=h)
+    r = api.get(f"/api/radar/{loc['id']}/sessions", headers=h).json()
+    assert r["available"]
+    for s in r["sessions"]:
+        assert s["activity_label"] == "Running" and s["rain_limit_pct"] == 100 and "heuristic" in s["kind"]
+    tl = api.get(f"/api/radar/{loc['id']}/timeline", headers=h).json()
+    assert {f["category"] for f in tl["observed"]} == {"observed"} and {f["category"] for f in tl["predicted"]} == {"deterministic"}
+
+
+def test_parallel_radar_requests_ingest_each_frame_once(api, user_headers, tmp_path, monkeypatch):
+    """Regression: the radar screen fires several requests at once; frames must be stored once."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from backend.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "data_dir", tmp_path)
+    t0 = now_epoch() - 120
+    names, blobs = [], {}
+    for k in range(4):
+        t = datetime.fromtimestamp(t0 - k * 600, timezone.utc)
+        name = f"MRMS_PrecipRate_00.00_{t:%Y%m%d-%H%M%S}.grib2.gz"
+        vals = np.zeros((150, 200), np.float32)
+        vals[60 + k:80 + k, 90:110] = 3.0
+        blobs[name] = write_grib2(vals, 48.5, 360 - 123.5, 0.01, t)
+        names.append(name)
+
+    def handler(req):
+        if req.url.path.endswith("/PrecipRate/"):
+            return httpx.Response(200, text="".join(f'<a href="{n}">{n}</a>' for n in names))
+        return httpx.Response(200, content=blobs[req.url.path.rsplit("/", 1)[-1]])
+
+    provider.set_provider(provider.MRMSProvider(httpx.MockTransport(handler)))
+    loc, _ = setup_user(api, user_headers)
+    paths = [f"/api/radar/{loc['id']}", f"/api/radar/{loc['id']}/timeline", f"/api/radar/{loc['id']}/motion", f"/api/nowcast/{loc['id']}"]
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda p: api.get(p, headers=user_headers), paths))
+    assert all(r.status_code == 200 for r in results)
+    assert all(r.json().get("available") for r in results)

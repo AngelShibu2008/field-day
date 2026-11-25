@@ -7,12 +7,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...config import get_settings
-from ...models import AssistantProposal, FeedbackObservation, User
+from ...models import AssistantProposal, FeedbackObservation, Goal, User
 from . import guard, llm, proposals, tools
-from .schemas import FEEDBACK_QUOTES, PREFERENCE_QUOTES, ChangeRequest, ParsedFeedback, ParsedPreferences
+from .schemas import FEEDBACK_QUOTES, GOAL_QUOTES, PREFERENCE_QUOTES, ChangeRequest, ParsedFeedback, ParsedGoals, ParsedPreferences
 
 SYSTEM = """You are fieldday's scheduling assistant for outdoor exercise.
 Rules you must follow:
@@ -21,6 +22,8 @@ Rules you must follow:
   unavailable, say so plainly.
 - You don't make scheduling decisions. The optimizer and ranker do. To change anything, call
   propose_schedule_change; it only creates a proposal. Tell the user to confirm it in the app.
+- The user can have several activities (running, tennis, hiking, custom ones…), each with its own goal.
+  To add an activity use kind=create_goal; to change one use kind=update_goal with its activity.
 - Never claim a change was made. Never ask for or mention calendar event titles or attendees.
 - Times are local to the user's location. Temperatures are °C, wind is km/h.
 - Be brief: two to five sentences, plain language."""
@@ -69,6 +72,11 @@ Only fill a field when the message states it. For each value, copy the exact sup
 message into the matching *_quote field. Convert °F to °C and mph to km/h. Leave everything else null.
 If something important is ambiguous, add a short question to clarifications_needed instead of guessing."""
 
+PARSE_GOALS = """Extract the user's exercise/outdoor activity goals from their message. One entry per activity.
+Use a predefined key when it fits (run, walk, cycle, hike, tennis, workout, photography), otherwise the user's
+own word. Only fill a number or priority when the message states it, and copy the exact supporting words into
+the matching *_quote field. If something important is unclear, add a short question to clarifications_needed."""
+
 PARSE_FEEDBACK = """Turn the user's feedback about an exercise session into structured fields.
 Only fill a field when the message states it, and copy the exact supporting words into its *_quote field."""
 
@@ -102,6 +110,38 @@ def parse_preferences(db: Session, user: User, text: str) -> dict[str, Any]:
         "defaults_applied": [],  # nothing is filled in silently; unspecified fields keep current settings
         "proposals": [proposals.as_dict(db.get(AssistantProposal, i)) for i in proposal_ids],
     }
+
+
+def parse_goals(db: Session, user: User, text: str) -> dict[str, Any]:
+    """Multi-goal intent extraction → quote-verified fields → create/update goal proposals (confirm to apply)."""
+    from ..activities import normalize
+
+    parsed = _structured(db, user, "parse-goals", PARSE_GOALS, text, ParsedGoals)
+    goals_out, dropped, proposal_ids = [], [], []
+    prio = {"high": 3, "normal": 2, "low": 1}
+    existing = {g.activity: g for g in db.scalars(select(Goal).where(Goal.user_id == user.id, Goal.active.is_(True)))}
+    for pg in parsed.goals:
+        kept, drop = guard.check_quotes(pg, text, GOAL_QUOTES)
+        dropped.extend({**d, "activity": pg.activity} for d in drop)
+        if "activity" not in kept:
+            continue
+        key = normalize(kept["activity"])
+        fields = {k: kept[k] for k in ("sessions_per_week", "duration_minutes") if k in kept}
+        if "priority" in kept:
+            fields["priority"] = prio[kept["priority"]]
+        goals_out.append({"activity": key, **fields})
+        try:
+            if key in existing:
+                if fields:
+                    req = ChangeRequest(kind="update_goal", goal_id=existing[key].id, **fields)
+                    proposal_ids.append(proposals.propose(db, user, req, source="parse").id)
+            else:
+                req = ChangeRequest(kind="create_goal", activity=key, **fields)
+                proposal_ids.append(proposals.propose(db, user, req, source="parse").id)
+        except (proposals.ProposalError, ValidationError) as exc:
+            dropped.append({"field": key, "reason": str(exc)[:200]})
+    return {"goals": goals_out, "dropped": dropped, "clarifications_needed": parsed.clarifications_needed,
+            "proposals": [proposals.as_dict(db.get(AssistantProposal, i)) for i in proposal_ids]}
 
 
 _WEEKDAY = re.compile(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", re.I)

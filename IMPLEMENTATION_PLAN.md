@@ -128,3 +128,24 @@ Blockers and limits found while building it:
 - Bayesian preference learning and contextual bandits (spec §4 routing) don't exist yet, so confirmed feedback observations are stored for Phase 4 rather than updating a model.
 - The integration-rules pipeline steps for radar, Bayesian ranking, bandits and CVaR are skipped until their phases land; the assistant says so when asked.
 - `backend/.env.example` contains placeholders for planned features (radar, ensemble, RL); the backend ignores them until implemented. Two names were aliased so they work today: `CANDIDATE_INTERVAL_MINUTES`, `OPTIMIZATION_TIMEOUT_SECONDS`.
+
+
+## Round 3 — multi-activity, Google Calendar import, production (✅ 2026-11-24)
+
+| Priority | Item | Status |
+|---|---|---|
+| 1 | Google Calendar event import → Plan commitments (read-only scope, recurring/all-day/multi-calendar/timezones, updates/deletions, no duplicates, last-snapshot on failure, exclusions, freeBusy fallback) | ✅ |
+| 2 | Unified `/api/timeline` rendered in Today and Insights → Calendar | ✅ |
+| 3 | Multiple activity goals (predefined + custom, priority, location, overrides), joint lexicographic CP-SAT + CVaR, activity-specific recovery | ✅ brute-force verified |
+| 4 | Activity-specific Bayesian learning and calibration; Thompson sampling off by default | ✅ |
+| 5 | Calendar-triggered conflict detection and proposed replanning (manual sync and background) | ✅ |
+| 6 | Lexicographic optimality only when both stages proven; per-goal risk, worst-case loss, frequencies labelled uncalibrated; ensemble audit | ✅ |
+| 7 | pySTEPS integrated (background computation), observed/deterministic/probabilistic separated, historical MRMS evaluation pipeline with a real run | ✅ (pySTEPS needs OpenMP — see requirements-research.txt) |
+| 8 | Gemini multi-goal extraction (quote-verified, confirm-to-apply); token auth (scrypt, signed tokens, logout-all), key rotation, Alembic baseline migration, background calendar sync | ✅ |
+| — | LambdaMART pipeline (displayed-only data, graded labels, chronological split, activation gates) | ✅ prepared, **not activated** (insufficient real data) |
+| — | ConvLSTM, completion prediction | ⏳ research extensions, need data |
+| — | RL / PPO / Gymnasium | ✖ removed from scope by request |
+
+Remaining manual configuration: Google test users (OAuth consent screen in Testing), Gemini
+credits, `AUTH_MODE=token` + `SECRET_KEY` for any shared deployment, `llvm-openmp` (conda-forge)
+or `libomp` for pySTEPS and LightGBM on macOS, `python -m backend.migrate` before production starts.

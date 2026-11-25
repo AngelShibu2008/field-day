@@ -5,6 +5,32 @@ export const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.rep
   "http://localhost:8000";
 
 const USER_KEY = "fieldday.userId";
+const TOKEN_KEY = "fieldday.token";
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setToken(token: string | null) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** Auth headers: a session token when signed in with a password, else the dev X-User-Id header. */
+function authHeaders(): Record<string, string> {
+  const token = getToken();
+  if (token) return { Authorization: `Bearer ${token}` };
+  const userId = getUserId();
+  return userId ? { "X-User-Id": userId } : {};
+}
 
 export function getUserId(): string | null {
   try {
@@ -33,14 +59,13 @@ export class ApiError extends Error {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const userId = getUserId();
   let response: Response;
   try {
     response = await fetch(`${API_URL}${path}`, {
       method,
       headers: {
         ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-        ...(userId ? { "X-User-Id": userId } : {}),
+        ...authHeaders(),
         "X-User-Timezone": Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -149,9 +174,20 @@ export type AvailabilityException = {
   end_local: string;
   kind: "available" | "blocked";
   note: string | null;
+  // imported from Google Calendar (read-only here; can be excluded from scheduling)
+  source?: "manual" | "google" | "google_busy";
+  title?: string | null;
+  calendar_id?: string | null;
+  start_epoch?: number | null;
+  end_epoch?: number | null;
+  all_day?: boolean;
+  blocking?: boolean;
+  excluded?: boolean;
+  status_detail?: string | null;
+  recurring?: boolean;
 };
 
-export type ExceptionInput = Omit<AvailabilityException, "id">;
+export type ExceptionInput = Pick<AvailabilityException, "date" | "start_local" | "end_local" | "kind" | "note">;
 
 export type Goal = {
   id: number;
@@ -164,9 +200,82 @@ export type Goal = {
   travel_minutes: number; // each way
   max_sessions_per_day: number | null; // null → 1 with separate_days, else unlimited
   active: boolean;
+  label?: string | null; // display name (custom activities)
+  activity_label?: string;
+  location_id?: number | null;
+  priority?: number; // 1 low · 2 normal · 3 high
+  limits_override?: Partial<WeatherLimits> | null;
+  preferred_override?: Partial<PreferredConditions> | null;
 };
 
-export type GoalInput = Omit<Goal, "id" | "active">;
+export type GoalInput = Omit<Goal, "id" | "active" | "activity_label">;
+
+export type ActivityInfo = {
+  key: string;
+  label: string;
+  default_duration_minutes: number;
+  default_sessions_per_week: number;
+  default_recovery_minutes: number;
+  default_separate_days: boolean;
+};
+
+export type PlanGoal = {
+  id: number;
+  activity: string;
+  activity_label: string;
+  label: string | null;
+  duration_minutes: number;
+  sessions_per_week: number;
+  priority: number;
+  location_id: number | null;
+  min_gap_minutes: number;
+  separate_days: boolean;
+  max_sessions_per_day: number | null;
+};
+
+export type TimelineItem = {
+  type: "commitment" | "session";
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  start_epoch: number;
+  end_epoch: number;
+  // commitments
+  commitment_id?: number;
+  source?: string;
+  all_day?: boolean;
+  blocking?: boolean;
+  excluded?: boolean;
+  status_detail?: string | null;
+  // sessions
+  session_id?: number;
+  plan_id?: number;
+  plan_status?: string;
+  suggested?: boolean;
+  goal_id?: number;
+  activity?: string;
+  locked?: boolean;
+  outcome?: string | null;
+  tentative?: boolean;
+  weather_ok_fraction?: number | null;
+  condition_icon?: string | null;
+  feelslike_c?: number | null;
+  chance_of_rain?: number | null;
+};
+export type Timeline = { timezone: string; from: string; to: string; items: TimelineItem[] };
+
+export type SyncResult = {
+  mode: "events" | "freebusy";
+  added?: number;
+  updated?: number;
+  removed?: number;
+  busy_intervals?: number;
+  errors: string[];
+  changed: boolean;
+  conflicts: { plan_id: number; session_id: number; when: string; locked: boolean; activity: string }[];
+  replans: { plan_id: number; decision: string; proposed_plan_id?: number | null; reason?: string }[];
+};
 
 export type CandidateWeather = {
   condition_text: string | null;
@@ -206,6 +315,7 @@ export type Candidate = {
   violations: string[];
   score: number | null;
   rank: number | null;
+  goal_id?: number | null;
   weather: CandidateWeather;
   risk?: SessionRisk | null;
   preference?: PreferenceDetail | null;
@@ -234,6 +344,9 @@ export type PlanSession = Candidate & {
   candidate_id: number;
   locked: boolean;
   outcome?: string | null;
+  goal_id?: number;
+  activity?: string;
+  activity_label?: string;
   explanation: string | null;
   alternatives: Candidate[];
 };
@@ -260,6 +373,7 @@ export type Plan = {
     separate_days: boolean;
     min_gap_minutes: number;
   };
+  goals?: PlanGoal[];
   range: { start: string; end: string };
   ranker: { name: string; model_version_id: number | null };
   profile?: string;
@@ -280,6 +394,10 @@ export type CalendarStatus = {
   status: "connected" | "reauth_required" | null;
   can_read_availability: boolean;
   can_write_events: boolean;
+  can_import_events?: boolean;
+  can_list_calendars?: boolean;
+  last_import_at?: string | null;
+  import_summary?: { added: number; updated: number; removed: number; calendars: string[]; errors: string[]; at: string } | null;
   selected_calendars: string[];
   last_sync_at: string | null;
   last_error: string | null;
@@ -311,6 +429,8 @@ export type Bounds = [[number, number], [number, number]];
 export type RadarFrameMeta = {
   kind: string;
   observed: boolean;
+  category?: "observed" | "deterministic" | "probabilistic";
+  category_label?: string;
   valid_epoch: number;
   valid_time: string;
   lead_min: number | null;
@@ -374,6 +494,22 @@ export type PointNowcast =
       methods: Record<string, NowcastMethod>;
       attribution: string;
     };
+export type RadarSessions = {
+  available: boolean;
+  reason?: string;
+  note?: string;
+  sessions?: {
+    session_id: number;
+    suggested: boolean;
+    activity_label: string;
+    start: string;
+    radar_p_rain: number | null;
+    radar_max_mmh: number | null;
+    radar_missing: boolean;
+    rain_limit_pct: number;
+    over_limit: boolean;
+  }[];
+};
 export type Alerts = {
   available: boolean;
   reason?: string;
@@ -547,8 +683,7 @@ export type ReplanResult = {
 
 /** Fetch an authenticated image (radar overlay) and return an object URL. */
 async function authImage(path: string): Promise<string> {
-  const userId = getUserId();
-  const response = await fetch(`${API_URL}${path}`, { headers: userId ? { "X-User-Id": userId } : {} });
+  const response = await fetch(`${API_URL}${path}`, { headers: authHeaders() });
   if (!response.ok) throw new ApiError(`Image unavailable (${response.status})`, response.status);
   return URL.createObjectURL(await response.blob());
 }
@@ -559,6 +694,11 @@ export const api = {
   health: () => request<{ ok: boolean; weather_configured: boolean; gemini_configured: boolean }>("GET", "/api/health"),
 
   me: () => request<User>("GET", "/api/me"),
+  authMode: () => request<{ mode: "dev" | "token" }>("GET", "/api/auth/mode"),
+  register: (email: string, password: string) =>
+    request<{ token: string }>("POST", "/api/auth/register", { email, password, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+  login: (email: string, password: string) => request<{ token: string }>("POST", "/api/auth/login", { email, password }),
+  logoutAll: () => request<{ signed_out: boolean }>("POST", "/api/auth/logout-all"),
   updateMe: (patch: Partial<Pick<User, "email" | "timezone">>) => request<User>("PATCH", "/api/me", patch),
 
   searchLocations: (q: string) =>
@@ -585,8 +725,14 @@ export const api = {
   createGoal: (body: GoalInput) => request<Goal>("POST", "/api/goals", body),
   updateGoal: (id: number, body: GoalInput) => request<Goal>("PUT", `/api/goals/${id}`, body),
 
-  generatePlan: (location_id: number, goal_id: number) =>
-    request<Plan>("POST", "/api/plans/generate", { location_id, goal_id }),
+  generatePlan: (location_id: number, goal_id: number, goal_ids?: number[]) =>
+    request<Plan>("POST", "/api/plans/generate", { location_id, goal_id, goal_ids }),
+  activities: () => request<ActivityInfo[]>("GET", "/api/activities"),
+  patchGoal: (id: number, patch: Partial<GoalInput>) => request<Goal>("PATCH", `/api/goals/${id}`, patch),
+  archiveGoal: (id: number) => request<void>("DELETE", `/api/goals/${id}`),
+  setExcluded: (id: number, excluded: boolean) =>
+    request<AvailabilityException>("PATCH", `/api/availability/exceptions/${id}`, { excluded }),
+  timeline: (days = 7) => request<Timeline>("GET", `/api/timeline?days=${days}`),
   plans: (status?: Plan["status"]) =>
     request<Plan[]>("GET", `/api/plans${status ? `?status=${status}` : ""}`),
   plan: (id: number, includeCandidates = false) =>
@@ -600,12 +746,9 @@ export const api = {
   deleteSession: (id: number) => request<Plan>("DELETE", `/api/sessions/${id}`),
   /** iCalendar text for a plan; the caller turns it into a download. */
   exportIcs: async (planId: number) => {
-    const userId = getUserId();
     let response: Response;
     try {
-      response = await fetch(`${API_URL}/api/plans/${planId}/export.ics`, {
-        headers: userId ? { "X-User-Id": userId } : {},
-      });
+      response = await fetch(`${API_URL}/api/plans/${planId}/export.ics`, { headers: authHeaders() });
     } catch {
       throw new ApiError(`Can't reach the fieldday server at ${API_URL}. Is the backend running?`, 0);
     }
@@ -614,10 +757,11 @@ export const api = {
   },
 
   calendarStatus: () => request<CalendarStatus>("GET", "/api/calendar/status"),
-  calendarConnect: (write = false) =>
-    request<{ authorization_url: string }>("GET", `/api/calendar/connect?write=${write}`),
-  calendarSync: (days = 7) =>
-    request<{ busy_intervals: number; errors: string[] }>("POST", "/api/calendar/sync", { days }),
+  calendarConnect: (write = false, importEvents = false) =>
+    request<{ authorization_url: string }>("GET", `/api/calendar/connect?write=${write}&import_events=${importEvents}`),
+  calendarSync: (days = 8) => request<SyncResult>("POST", "/api/calendar/sync", { days }),
+  calendars: () => request<{ id: string; summary: string; primary: boolean; selected: boolean }[]>("GET", "/api/calendar/calendars"),
+  selectCalendars: (calendars: string[]) => request<{ selected_calendars: string[] }>("PUT", "/api/calendar/calendars", { calendars }),
   calendarDisconnect: () => request<void>("DELETE", "/api/calendar/connection"),
   calendarAddEvent: (session_id: number) =>
     request<{ event_id: string; created: boolean }>("POST", "/api/calendar/events", { session_id, confirm: true }),
@@ -635,6 +779,7 @@ export const api = {
   radarTimeline: (locationId: number, method = "optical_flow") =>
     request<RadarTimeline>("GET", `/api/radar/${locationId}/timeline?method=${method}`),
   radarMotion: (locationId: number) => request<RadarMotion>("GET", `/api/radar/${locationId}/motion`),
+  radarSessions: (locationId: number) => request<RadarSessions>("GET", `/api/radar/${locationId}/sessions`),
   radarImage: authImage,
   nowcast: (locationId: number) => request<PointNowcast>("GET", `/api/nowcast/${locationId}`),
   nowcastEnsemble: (locationId: number) => request<PointNowcast>("GET", `/api/nowcast/${locationId}/ensemble`),

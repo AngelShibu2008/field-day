@@ -20,9 +20,11 @@ import {
   type PointNowcast,
   type RadarFrameMeta,
   type RadarMotion,
+  type RadarSessions,
   type RadarTimeline,
   type ReplanResult,
   type SolverRow,
+  type Timeline,
   type WhatIf,
 } from "./api";
 
@@ -84,13 +86,22 @@ function Stat({ label, value, hint }: { label: string; value: string; hint?: str
 // ── 1. Radar dashboard ─────────────────────────────────────────────────────
 
 export function RadarDashboard({ locationId, locationName }: { locationId: number | null; locationName: string }) {
-  const [method, setMethod] = useState<"optical_flow" | "persistence">("optical_flow");
+  const [method, setMethod] = useState<"optical_flow" | "persistence" | "steps">("optical_flow");
   const timeline = useLoad<RadarTimeline | null>(() => (locationId ? api.radarTimeline(locationId, method) : Promise.resolve(null)), [locationId, method]);
   const motion = useLoad<RadarMotion | null>(() => (locationId ? api.radarMotion(locationId) : Promise.resolve(null)), [locationId]);
   const nowcast = useLoad<PointNowcast | null>(() => (locationId ? api.nowcast(locationId) : Promise.resolve(null)), [locationId]);
   const ensemble = useLoad<PointNowcast | null>(() => (locationId ? api.nowcastEnsemble(locationId) : Promise.resolve(null)), [locationId]);
   const alerts = useLoad<Alerts | null>(() => (locationId ? api.alerts(locationId) : Promise.resolve(null)), [locationId]);
+  const mySessions = useLoad<RadarSessions | null>(() => (locationId ? api.radarSessions(locationId) : Promise.resolve(null)), [locationId]);
 
+  // STEPS is computed in the background: poll until the ensemble is ready
+  const computing = !!(timeline.data && timeline.data.available && timeline.data.predicted_note?.includes("being computed"));
+  useEffect(() => {
+    if (!computing) return;
+    const id = window.setTimeout(() => timeline.reload(), 8000);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [computing, timeline.data]);
   const frames: RadarFrameMeta[] = useMemo(() => {
     const t = timeline.data;
     return t && t.available ? [...t.observed, ...t.predicted] : [];
@@ -111,23 +122,33 @@ export function RadarDashboard({ locationId, locationName }: { locationId: numbe
     return () => window.clearInterval(id);
   }, [playing, frames.length]);
   // overlays need the auth header, so they are fetched as blobs
+  // Object URLs stay valid while the screen is open (the map may still show one during a method
+  // switch); they are all released when the dashboard unmounts.
+  const created = useRef<Record<string, string>>({});
   useEffect(() => {
     let alive = true;
-    const created: string[] = [];
     frames.forEach((f) => {
+      if (created.current[f.image_url]) return;
       api
         .radarImage(f.image_url)
         .then((u) => {
-          created.push(u);
+          created.current[f.image_url] = u;
           if (alive) setUrls((m) => ({ ...m, [f.image_url]: u }));
+          else URL.revokeObjectURL(u);
         })
         .catch(() => undefined);
     });
     return () => {
       alive = false;
-      created.forEach((u) => URL.revokeObjectURL(u));
     };
   }, [frames]);
+  useEffect(
+    () => () => {
+      Object.values(created.current).forEach((u) => URL.revokeObjectURL(u));
+      created.current = {};
+    },
+    [],
+  );
 
   const mapEl = useRef<HTMLDivElement | null>(null);
   const map = useRef<L.Map | null>(null);
@@ -195,9 +216,9 @@ export function RadarDashboard({ locationId, locationName }: { locationId: numbe
         subtitle={t ? `${t.observed.length} observed frames · ${t.predicted.length} predicted` : undefined}
         action={
           <div className="ins-seg">
-            {(["optical_flow", "persistence"] as const).map((m) => (
+            {(["optical_flow", "persistence", "steps"] as const).map((m) => (
               <button key={m} className={method === m ? "on" : ""} onClick={() => setMethod(m)}>
-                {m === "optical_flow" ? "Optical flow" : "Persistence"}
+                {m === "optical_flow" ? "Optical flow" : m === "persistence" ? "Persistence" : "Ensemble (STEPS)"}
               </button>
             ))}
           </div>
@@ -211,8 +232,8 @@ export function RadarDashboard({ locationId, locationName }: { locationId: numbe
             <div className="ins-map-wrap">
               <div ref={mapEl} className="ins-map" />
               {frame && (
-                <div className={`ins-frame-badge ${frame.observed ? "observed" : "predicted"}`}>
-                  {frame.observed ? "Observed" : `Predicted +${frame.lead_min} min`} · {clockOf(frame.valid_time)}
+                <div className={`ins-frame-badge ${frame.observed ? "observed" : "predicted"} ${frame.category ?? ""}`}>
+                  {frame.observed ? "Observed" : `${frame.category === "probabilistic" ? "Ensemble mean" : "Predicted"} +${frame.lead_min} min`} · {clockOf(frame.valid_time)}
                   {frame.coverage < 0.99 && ` · ${pct(1 - frame.coverage)} no coverage`}
                 </div>
               )}
@@ -276,6 +297,28 @@ export function RadarDashboard({ locationId, locationName }: { locationId: numbe
         ) : (
           <Note>{ensemble.data && !ensemble.data.available ? ensemble.data.reason : "Loading…"}</Note>
         )}
+      </Panel>
+
+      <Panel title="Your sessions in the next hours" subtitle="Radar rain risk against each activity's own rain limit">
+        {mySessions.data?.available === false && <Note tone="warn">{mySessions.data.reason}</Note>}
+        {mySessions.data?.note && <Note>{mySessions.data.note}</Note>}
+        {mySessions.data?.sessions?.map((x) => (
+          <div key={x.session_id} className="ins-runrisk">
+            <span>
+              {x.activity_label} · {clockOf(x.start)}
+              {x.suggested && <em> suggested</em>}
+            </span>
+            <div className="ins-meter">
+              <i style={{ width: pct(x.radar_p_rain ?? 0), background: x.over_limit ? "#c0392b" : undefined }} />
+            </div>
+            <strong>{x.radar_missing ? "no data" : pct(x.radar_p_rain)}</strong>
+            <small>
+              {x.over_limit ? `Above your ${x.rain_limit_pct}% rain limit for this activity` : `Limit ${x.rain_limit_pct}%`}
+              {x.radar_max_mmh != null && ` · up to ${num(x.radar_max_mmh, 1)} mm/h nearby`}
+            </small>
+          </div>
+        ))}
+        <Note>Share of radar cells within 3 km forecast to rain (heuristic, not a calibrated probability).</Note>
       </Panel>
 
       <Panel title="Weather alerts" subtitle="National Weather Service">
@@ -373,7 +416,7 @@ export function CalendarDashboard({ plan, onAdopt }: { plan: Plan | null; onAdop
   const shown = alts.data?.alternatives.find((a) => a.profile === preview);
   return (
     <div className="ins-grid">
-      <Panel title="This week" subtitle={`${plan.sessions.length} of ${plan.goal.sessions_per_week} runs · solid = planned, outline = ${shown ? shown.label.toLowerCase() : "quick-pick alternatives"}`}>
+      <Panel title="This week" subtitle={`${plan.sessions.length} of ${(plan.goals ?? [plan.goal]).reduce((n, g) => n + g.sessions_per_week, 0)} sessions · grey = commitments · solid = accepted · dashed = ${shown ? shown.label.toLowerCase() : "suggested"}`}>
         <WeekGrid plan={plan} highlight={shown?.sessions.map((s) => ({ start: s.start, end: s.end })) ?? null} />
       </Panel>
       <Panel title="Other ways to schedule it" subtitle="Same windows, different priorities. Hard limits are identical in every option.">
@@ -391,7 +434,7 @@ export function CalendarDashboard({ plan, onAdopt }: { plan: Plan | null; onAdop
                 </strong>
                 <span>{a.description}</span>
                 <div className="ins-alt-metrics">
-                  <span>{a.scheduled} runs</span>
+                  <span>{a.scheduled} sessions</span>
                   <span>{a.changes} changed</span>
                   {a.risk.available && <span>{pct(a.risk.p_goal_met)} all OK*</span>}
                   {a.risk.available && <span>{num(a.risk.expected_sessions_ok, 1)} expected OK*</span>}
@@ -426,50 +469,63 @@ export function CalendarDashboard({ plan, onAdopt }: { plan: Plan | null; onAdop
 }
 
 function WeekGrid({ plan, highlight }: { plan: Plan; highlight: { start: string; end: string }[] | null }) {
+  // One canonical source: the unified timeline (manual + imported commitments, accepted and suggested sessions).
+  const tl = useLoad<Timeline>(() => api.timeline(7), [plan.id]);
   const days = useMemo(() => {
     const out: string[] = [];
-    const start = new Date(plan.range.start + "T00:00:00");
+    const start = new Date();
     for (let i = 0; i < 7; i++) {
       const d = new Date(start);
       d.setDate(d.getDate() + i);
-      out.push(d.toISOString().slice(0, 10));
+      out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
     }
     return out;
-  }, [plan.range.start]);
+  }, []);
   const H0 = 5,
     H1 = 22;
   const top = (iso: string) => {
     const d = new Date(iso);
-    return ((d.getHours() + d.getMinutes() / 60 - H0) / (H1 - H0)) * 100;
+    return Math.max(0, Math.min(100, ((d.getHours() + d.getMinutes() / 60 - H0) / (H1 - H0)) * 100));
+  };
+  const height = (a: string, b: string) => {
+    const span = (Date.parse(b) - Date.parse(a)) / 3600000;
+    return Math.max(Math.min((span / (H1 - H0)) * 100, 100 - top(a)), 3);
   };
   const localDate = (iso: string) => iso.slice(0, 10);
-  const alts = plan.sessions.flatMap((s) => s.alternatives);
+  const items = tl.data?.items ?? [];
   return (
     <div className="ins-week">
       {days.map((day) => (
         <div key={day} className="ins-day">
           <div className="ins-day-head">{new Date(day + "T12:00:00").toLocaleDateString([], { weekday: "short", day: "numeric" })}</div>
           <div className="ins-day-body">
-            {(highlight ? [] : alts)
-              .filter((c) => localDate(c.start) === day)
-              .map((c) => (
-                <div key={`a${c.id}`} className="ins-block alt" style={{ top: `${top(c.start)}%`, height: `${Math.max(top(c.end) - top(c.start), 3)}%` }} title={`Alternative ${clockOf(c.start)}`} />
+            {items
+              .filter((i) => i.type === "commitment" && localDate(i.start) === day)
+              .map((i) => (
+                <div
+                  key={i.id}
+                  className={`ins-block commitment ${i.excluded || i.blocking === false ? "ignored" : ""}`}
+                  style={i.all_day ? { top: 0, height: "100%" } : { top: `${top(i.start)}%`, height: `${height(i.start, i.end)}%` }}
+                  title={`${i.title}${i.all_day ? " (all day)" : ` ${clockOf(i.start)}–${clockOf(i.end)}`}${i.excluded ? " · ignored for scheduling" : ""}`}
+                >
+                  {i.all_day ? "" : i.title}
+                </div>
               ))}
             {(highlight ?? [])
               .filter((c) => localDate(c.start) === day)
               .map((c, i) => (
-                <div key={`h${i}`} className="ins-block alt" style={{ top: `${top(c.start)}%`, height: `${Math.max(top(c.end) - top(c.start), 3)}%` }} title={clockOf(c.start)} />
+                <div key={`h${i}`} className="ins-block alt" style={{ top: `${top(c.start)}%`, height: `${height(c.start, c.end)}%` }} title={clockOf(c.start)} />
               ))}
-            {plan.sessions
-              .filter((s) => localDate(s.start) === day)
-              .map((s) => (
+            {items
+              .filter((i) => i.type === "session" && localDate(i.start) === day && !(highlight && i.plan_id === plan.id))
+              .map((i) => (
                 <div
-                  key={s.id}
-                  className={`ins-block session ${s.tentative ? "tentative" : ""} ${s.locked ? "locked" : ""}`}
-                  style={{ top: `${top(s.start)}%`, height: `${Math.max(top(s.end) - top(s.start), 4)}%` }}
-                  title={`${clockOf(s.start)}${s.tentative ? " (tentative: no forecast yet)" : ""}${s.risk?.p_feasible != null ? ` · weather OK in ${pct(s.risk.p_feasible)} of scenarios` : ""}`}
+                  key={i.id}
+                  className={`ins-block session act-${(i.activity ?? "x").replace(/[^a-z]/g, "")} ${i.suggested ? "suggested" : ""} ${i.tentative ? "tentative" : ""} ${i.locked ? "locked" : ""}`}
+                  style={{ top: `${top(i.start)}%`, height: `${height(i.start, i.end)}%` }}
+                  title={`${i.title} ${clockOf(i.start)}${i.suggested ? " (suggested)" : ""}${i.tentative ? " (tentative: no forecast yet)" : ""}${i.weather_ok_fraction != null ? ` · weather OK in ${pct(i.weather_ok_fraction)} of scenarios` : ""}`}
                 >
-                  {clockOf(s.start)}
+                  {i.title}
                 </div>
               ))}
           </div>
@@ -544,7 +600,7 @@ export function PreferenceDashboard({ locationId, goalId, activity }: { location
 
       <Panel
         title="What fieldday has learned"
-        subtitle={l ? `${l.observations.comparisons} comparisons · ${l.observations.rewards} run outcomes · ${l.ranker_active ? "personal ranking on" : "using your settings until you give feedback"}` : undefined}
+        subtitle={l ? `${l.observations.comparisons} comparisons · ${l.observations.rewards} session outcomes · ${l.ranker_active ? "personal ranking on" : "using your settings until you give feedback"}` : undefined}
       >
         {learned.error && <Note tone="error">{learned.error}</Note>}
         {l && (
@@ -647,11 +703,11 @@ export function RiskDashboard({ plan, onProposed }: { plan: Plan | null; onPropo
         {r && r.available && (
           <>
             <div className="ins-stats">
-              <Stat label="All runs weather-OK" value={pct(r.p_goal_met)} hint="share of scenarios" />
-              <Stat label="Expected OK runs" value={`${num(r.expected_sessions_ok, 1)} / ${r.target}`} />
+              <Stat label="Goal met in" value={pct(r.p_goal_met)} hint="of ensemble scenarios (not a calibrated probability)" />
+              <Stat label="Expected weather-OK sessions" value={`${num(r.expected_sessions_ok, 1)} / ${r.target}`} />
               <Stat label="Bad-case shortfall" value={num(r.cvar, 1)} hint={`CVaR: avg. of worst ${Math.round((1 - r.alpha) * 100)} %`} />
             </div>
-            <div className="ins-subhead">How many runs stay dry and calm</div>
+            <div className="ins-subhead">How many sessions stay within your weather limits</div>
             <div className="ins-dist">
               {Array.from({ length: r.target + 1 }, (_, n) => {
                 const d = r.sessions_ok_distribution.find((x) => x.sessions === n);
@@ -663,7 +719,7 @@ export function RiskDashboard({ plan, onProposed }: { plan: Plan | null; onPropo
                 );
               })}
             </div>
-            <div className="ins-subhead">Per run</div>
+            <div className="ins-subhead">Per session</div>
             {r.sessions.map((s) => (
               <div key={s.session_id} className="ins-runrisk">
                 <span>
@@ -687,7 +743,7 @@ export function RiskDashboard({ plan, onProposed }: { plan: Plan | null; onPropo
 
       <Panel
         title="Re-check with the latest forecast"
-        subtitle="Rolling-horizon replanning. A new version is only proposed when it is clearly better or a run became unsafe."
+        subtitle="Rolling-horizon replanning. A new version is only proposed when it is clearly better or a session became unsafe."
         action={
           <button
             className="text-button"
@@ -719,7 +775,7 @@ export function RiskDashboard({ plan, onProposed }: { plan: Plan | null; onPropo
                 <li>Expected utility change: {num(replan.comparison.expected_utility_difference, 3)}</li>
                 {replan.comparison.cvar_difference != null && <li>Bad-case shortfall change: {num(replan.comparison.cvar_difference, 2)}</li>}
                 {replan.comparison.weather_risk_difference && <li>All-OK scenarios change: {pct(replan.comparison.weather_risk_difference.p_goal_met, 1)}</li>}
-                <li>Runs that would move: {replan.comparison.modified_sessions}</li>
+                <li>Sessions that would move: {replan.comparison.modified_sessions}</li>
               </ul>
             )}
             {[...replan.safety_violations, ...replan.conflicts].map((v) => (
@@ -766,7 +822,7 @@ export function RiskDashboard({ plan, onProposed }: { plan: Plan | null; onPropo
               <thead>
                 <tr>
                   <th>Solver</th>
-                  <th>Runs</th>
+                  <th>Sessions</th>
                   <th>Score</th>
                   <th>Exp. utility</th>
                   <th>Exp. OK</th>
@@ -880,11 +936,11 @@ export function ExplainDashboard({ plan }: { plan: Plan | null }) {
               {w && typeof w === "object" && (
                 <div className="ins-whatif">
                   {!w.feasible ? (
-                    <p>{w.reason ?? "Not feasible with your other runs and rules."}</p>
+                    <p>{w.reason ?? "Not feasible with your other sessions and rules."}</p>
                   ) : (
                     <ul>
                       <li>
-                        Runs: {w.goal?.with_this_time} of {w.goal?.target} (now {w.goal?.baseline_scheduled})
+                        Sessions: {w.goal?.with_this_time} of {w.goal?.target} (now {w.goal?.baseline_scheduled})
                       </li>
                       <li>Objective change: {num(w.objective_difference, 3)}</li>
                       {w.weather_risk?.with_this_time.available && (
@@ -921,7 +977,7 @@ export function ExplainDashboard({ plan }: { plan: Plan | null }) {
         {e?.optimization && (
           <div className="ins-opt">
             <Stat label="Solver" value={e.optimization.solver} hint={e.optimization.status} />
-            <Stat label="Runs" value={`${e.optimization.selected} / ${e.optimization.target}`} hint={e.optimization.shortfall ? `${e.optimization.shortfall} couldn't fit` : "goal met"} />
+            <Stat label="Sessions" value={`${e.optimization.selected} / ${e.optimization.target}`} hint={e.optimization.shortfall ? `${e.optimization.shortfall} couldn't fit` : "goal met"} />
             <Stat label="Proven best" value={e.optimization.details.lexicographic_optimal ? "Yes" : e.optimization.details.lexicographic_optimal === false ? "Not proven" : "—"} hint="sessions first, then quality" />
             <ul className="ins-stages">
               {(e.optimization.details.stages ?? []).map((st) => (
@@ -930,7 +986,7 @@ export function ExplainDashboard({ plan }: { plan: Plan | null }) {
                 </li>
               ))}
               <li>Weather risk: {String(e.optimization.details.risk_model ?? "—")}</li>
-              <li>Greedy baseline: {e.optimization.greedy_baseline.selected} runs</li>
+              <li>Greedy baseline: {e.optimization.greedy_baseline.selected} sessions</li>
             </ul>
           </div>
         )}
@@ -960,7 +1016,7 @@ export function CompletionPrompt({ plan, onDone }: { plan: Plan | null; onDone: 
   };
   return (
     <div className="ins-completion">
-      <strong>Did you go for your {clockOf(s.start)} run{dayOf(s.start) !== dayOf(new Date().toISOString()) ? ` on ${dayOf(s.start)}` : ""}?</strong>
+      <strong>Did you do your {clockOf(s.start)} {(s.activity_label ?? "session").toLowerCase()}{dayOf(s.start) !== dayOf(new Date().toISOString()) ? ` on ${dayOf(s.start)}` : ""}?</strong>
       <div>
         <button className="primary-button" onClick={() => send(true)}>
           Yes, done

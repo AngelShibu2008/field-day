@@ -54,9 +54,10 @@ def _event_out(e: CalendarEvent) -> dict:
 
 
 @router.get("/connect")
-def connect(user: CurrentUser, db: DB, write: bool = False, calendar_list: bool = False):
-    """Returns the Google consent URL; the frontend navigates there. `write` adds event creation."""
-    return _guarded(gc.start_authorization, db, user, write=write, calendar_list=calendar_list)
+def connect(user: CurrentUser, db: DB, write: bool = False, calendar_list: bool = False, import_events: bool = False):
+    """Returns the Google consent URL. `write` adds event creation; `import_events` adds read-only
+    event details (titles + times) for Plan → Commitments."""
+    return _guarded(gc.start_authorization, db, user, write=write, calendar_list=calendar_list, import_events=import_events)
 
 
 @callback_router.get("/auth/google/callback")
@@ -82,6 +83,10 @@ def status(user: CurrentUser, db: DB):
         "status": conn.status if conn else None,
         "can_read_availability": gc.has_scope(conn, gc.SCOPE_FREEBUSY),
         "can_write_events": gc.has_scope(conn, gc.SCOPE_EVENTS),
+        "can_import_events": gc.has_scope(conn, gc.SCOPE_EVENTS_READ),
+        "can_list_calendars": gc.has_scope(conn, gc.SCOPE_CALENDAR_LIST),
+        "last_import_at": conn.last_import_at if conn else None,
+        "import_summary": conn.import_summary if conn else None,
         "selected_calendars": conn.selected_calendars if conn else [],
         "last_sync_at": conn.last_sync_at if conn else None,
         "last_error": conn.last_error if conn else None,
@@ -90,8 +95,44 @@ def status(user: CurrentUser, db: DB):
 
 
 @router.post("/sync")
-def sync(body: SyncIn, user: CurrentUser, db: DB):
-    return _guarded(gc.sync_busy, db, user, body.days, body.calendars)
+def sync(body: SyncIn, user: CurrentUser, db: DB, replan: bool = True):
+    """Sync now: imports events (or freeBusy blocks as a fallback) into commitments, reports
+    sessions that now conflict, and proposes a replanned version when commitments changed."""
+    from ..services import calendar_sync
+
+    return _guarded(calendar_sync.sync_now, db, user, body.days, body.calendars, replan)
+
+
+@router.post("/import")
+def import_events(body: SyncIn, user: CurrentUser, db: DB, replan: bool = True):
+    """Alias of /sync (spec name for the Plan tab's Calendar Import)."""
+    return sync(body, user, db, replan)
+
+
+class CalendarsIn(BaseModel):
+    calendars: list[str] = Field(min_length=1, max_length=20)
+
+
+@router.get("/calendars")
+def calendars(user: CurrentUser, db: DB):
+    return _guarded(gc.list_calendars, db, user)
+
+
+@router.put("/calendars")
+def select_calendars(body: CalendarsIn, user: CurrentUser, db: DB):
+    conn = gc.get_connection(db, user)
+    if conn is None:
+        raise HTTPException(409, "Google Calendar isn't connected.")
+    conn.selected_calendars = list(dict.fromkeys(body.calendars))
+    db.commit()
+    return {"selected_calendars": conn.selected_calendars}
+
+
+@router.get("/conflicts")
+def calendar_conflicts(user: CurrentUser, db: DB):
+    from ..services import calendar_sync
+
+    return {"conflicts": calendar_sync.conflicts(db, user)}
 
 
 @router.get("/availability")

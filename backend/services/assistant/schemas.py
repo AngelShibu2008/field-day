@@ -14,7 +14,7 @@ Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "satur
 
 
 class ParsedPreferences(BaseModel):
-    activity: Literal["run", "walk", "cycle"] | None = None
+    activity: str | None = Field(None, max_length=64)
     activity_quote: str | None = None
     duration_minutes: int | None = Field(None, ge=5, le=600)
     duration_quote: str | None = None
@@ -59,7 +59,7 @@ PREFERENCE_QUOTES: dict[str, str] = {
 class ParsedFeedback(BaseModel):
     category: Literal["timing", "weather", "duration", "frequency", "location", "other"]
     category_quote: str | None = None
-    activity: Literal["run", "walk", "cycle"] | None = None
+    activity: str | None = Field(None, max_length=64)
     activity_quote: str | None = None
     time_of_day: TimeOfDay | None = None
     time_quote: str | None = None
@@ -82,7 +82,7 @@ FEEDBACK_QUOTES: dict[str, str] = {
 class ChangeRequest(BaseModel):
     """A schedule or preference change to *propose*. Applied only after user confirmation."""
 
-    kind: Literal["move_session", "add_session", "remove_session", "update_preferences", "update_goal"]
+    kind: Literal["move_session", "add_session", "remove_session", "update_preferences", "update_goal", "create_goal"]
     plan_id: int | None = Field(None, description="Defaults to the current accepted plan, else the newest draft")
     session_id: int | None = None
     session_weekday: Weekday | None = Field(None, description="Find the session on this weekday if no session_id")
@@ -98,7 +98,10 @@ class ChangeRequest(BaseModel):
     ideal_temp_max_c: float | None = Field(None, ge=-30, le=45)
     temp_weight: float | None = Field(None, ge=0, le=5)
     preferred_times: list[TimeOfDay] | None = None
-    # update_goal
+    # update_goal / create_goal
+    goal_id: int | None = Field(None, description="Goal to update; default: the goal with the same activity, else the first")
+    activity: str | None = Field(None, max_length=64, description="create_goal: activity name (predefined or custom)")
+    priority: int | None = Field(None, ge=1, le=3, description="1 low · 2 normal · 3 high")
     duration_minutes: int | None = Field(None, ge=5, le=600)
     sessions_per_week: int | None = Field(None, ge=1, le=21)
     separate_days: bool | None = None
@@ -108,4 +111,26 @@ class ChangeRequest(BaseModel):
 PREFERENCE_FIELDS = {"max_rain_chance", "max_wind_kph", "min_feelslike_c", "max_feelslike_c", "ideal_temp_min_c",
                      "ideal_temp_max_c", "temp_weight", "preferred_times"}
 LIMIT_FIELDS = {"max_rain_chance", "max_wind_kph", "min_feelslike_c", "max_feelslike_c"}
-GOAL_FIELDS = {"duration_minutes", "sessions_per_week", "separate_days", "min_gap_minutes"}
+GOAL_FIELDS = {"duration_minutes", "sessions_per_week", "separate_days", "min_gap_minutes", "priority"}
+
+
+class ParsedGoal(BaseModel):
+    """One activity goal from free text; every value needs a verbatim quote."""
+
+    activity: str = Field(max_length=64, description="e.g. run, tennis, hike, photography, or the user's own word")
+    activity_quote: str
+    sessions_per_week: int | None = Field(None, ge=1, le=21)
+    sessions_per_week_quote: str | None = None
+    duration_minutes: int | None = Field(None, ge=5, le=600)
+    duration_quote: str | None = None
+    priority: Literal["high", "normal", "low"] | None = None
+    priority_quote: str | None = None
+
+
+class ParsedGoals(BaseModel):
+    goals: list[ParsedGoal] = Field(default_factory=list, max_length=8)
+    clarifications_needed: list[str] = Field(default_factory=list)
+
+
+GOAL_QUOTES: dict[str, str] = {"activity": "activity_quote", "sessions_per_week": "sessions_per_week_quote",
+                               "duration_minutes": "duration_quote", "priority": "priority_quote"}

@@ -220,3 +220,84 @@ def test_stability_bonus_keeps_accepted_session_when_alternative_is_marginally_b
     assert solve([current, better], rules).selected == [1]
     assert solve([current, better], rules, bonus={0: 0.1}).selected == [0]
     assert math.isclose(solve([current, better], rules, bonus={0: 0.1}).utility, 0.7)
+
+
+# ── Multi-activity (joint) optimization ────────────────────────────────────
+
+from backend.services.optimizer import GroupRule, multi  # noqa: E402
+
+
+def gcand(key, group, day, hour, score, minutes=60, forced=False):
+    c = cand(key, day, hour, score, minutes, forced)
+    c.group = group
+    return c
+
+
+def multi_instance(rng):
+    cands = [gcand(i, rng.choice(["run", "tennis", "hike"]), rng.randint(0, 2), rng.randint(6, 18),
+                   round(rng.random(), 3), rng.choice([30, 60, 120])) for i in range(rng.randint(4, 10))]
+    groups = {
+        "run": GroupRule(rng.randint(0, 3), rng.choice([None, 1]), rng.choice([0, 600, 1440]), rng.choice([1, 9])),
+        "tennis": GroupRule(rng.randint(0, 2), rng.choice([None, 1, 2]), rng.choice([0, 120]), 1),
+        "hike": GroupRule(rng.randint(0, 1), 1, 0, rng.choice([1, 81])),
+    }
+    return cands, multi(groups)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_multi_goal_cp_sat_matches_exhaustive_search(seed):
+    cands, rules = multi_instance(random.Random(500 + seed))
+    r = solve(cands, rules, workers=1)
+    assert r.status == "OPTIMAL" and r.lexicographic_optimal and r.violations == []
+    chosen = [c for c in cands if c.key in r.selected]
+    best = max(lexicographic_key(s, rules) for s in feasible_subsets(cands, rules))
+    assert lexicographic_key(chosen, rules)[0] == best[0]
+    assert r.utility == pytest.approx(best[1], abs=1e-6)
+    g = greedy(cands, rules)
+    assert not [v for v in g.violations if v["severity"] == "error"]
+    assert lexicographic_key([c for c in cands if c.key in g.selected], rules) <= best
+
+
+def test_recovery_is_activity_specific_and_overlap_is_global():
+    run1, run2 = gcand(0, "run", 0, 8, 0.9), gcand(1, "run", 0, 12, 0.9)
+    tennis = gcand(2, "tennis", 0, 10, 0.9)
+    clash = gcand(3, "tennis", 0, 8.5, 1.0)  # overlaps run1
+    rules = multi({"run": GroupRule(2, recovery_minutes=600), "tennis": GroupRule(1)})
+    r = solve([run1, run2, tennis, clash], rules)
+    # runs need 10 h recovery between each other, so only one run; tennis isn't bound by running's recovery
+    assert sum(1 for k in r.selected if k in (0, 1)) == 1
+    assert sum(1 for k in r.selected if k in (2, 3)) == 1  # tennis still scheduled
+    chosen = [c for c in [run1, run2, tennis, clash] if c.key in r.selected]
+    assert not optimizer.validate(chosen, rules)
+    assert not (0 in r.selected and 3 in r.selected)  # never double-booked
+
+
+def test_priority_tiers_fill_the_important_goal_first():
+    # one slot only: high-priority hike beats a higher-utility run
+    hike = gcand(0, "hike", 0, 9, 0.1, minutes=120)
+    run = gcand(1, "run", 0, 9.5, 1.0)
+    rules = multi({"hike": GroupRule(1, weight=3), "run": GroupRule(1, weight=1)})
+    assert solve([hike, run], rules).selected == [0]
+    equal = multi({"hike": GroupRule(1, weight=1), "run": GroupRule(1, weight=1)})
+    assert solve([hike, run], equal).selected == [1]
+
+
+def test_multi_goal_cvar_matches_exhaustive_search():
+    from backend.services import optimizer as O
+
+    rng = random.Random(77)
+    for _ in range(8):
+        cands, rules = multi_instance(rng)
+        M = 4
+        feas = {c.key: [rng.randint(0, 1) for _ in range(M)] for c in cands}
+        scen = O.ScenarioModel(feas, M, 0.75, 0.7)
+        r = solve(cands, rules, risk=scen, workers=1)
+        groups_of = {c.key: c.group for c in cands}
+
+        def value(sub):
+            L = O.scenario_losses([c.key for c in sub], scen, rules, groups_of)
+            return round(sum(c.score for c in sub) - 0.7 * O.cvar_of(L, scen.probs(), 0.75)[1], 6)
+
+        best = max((lexicographic_key(s, rules)[0], value(s)) for s in feasible_subsets(cands, rules))
+        chosen = [c for c in cands if c.key in r.selected]
+        assert (lexicographic_key(chosen, rules)[0], value(chosen)) == pytest.approx(best, abs=1e-5)

@@ -63,7 +63,9 @@ class Settings(BaseSettings):
     ranking_model: str = "bayesian_pairwise"
     online_learning_enabled: bool = True  # record feedback into the posterior
     personalization_min_observations: int = Field(1, ge=0)  # feedback needed before the learned ranker is used
-    bandit_exploration: float = Field(0.5, ge=0, le=3)  # Thompson sampling scale on the posterior sd; 0 = no exploration
+    # Thompson sampling scale on the posterior sd. Default 0 (off): the seeded simulation did not show
+    # an improvement over greedy posterior-mean ranking (EVALUATION.md). Set > 0 to experiment.
+    bandit_exploration: float = Field(0.0, ge=0, le=3)
     bandit_safe_margin: float = Field(0.15, ge=0, le=1)  # explore only windows within this utility of the best
     bandit_seed: int | None = None  # fixed seed for reproducible sampling (tests, simulations)
     calibration_max_comparisons: int = Field(12, ge=1, le=50)
@@ -81,7 +83,8 @@ class Settings(BaseSettings):
     stability_tau_hours: float = Field(24.0, gt=0)  # near-term sessions get the larger bonus
     replan_improvement_threshold: float = Field(0.05, ge=0)  # utility units; below this no new plan is proposed
     replan_interval_seconds: int = Field(3600, ge=60)  # background check for distant sessions
-    background_jobs_enabled: bool = False
+    background_jobs_enabled: bool = False  # periodic forecast refresh + replanning proposals + calendar sync
+    calendar_sync_interval_seconds: int = Field(1800, ge=300)  # background Google Calendar re-sync
 
     # Radar (Phase 2): NOAA MRMS PrecipRate (verified 2026-11-24: 2-minute files under /2D/PrecipRate/,
     # GRIB2 + gzip, 0.01° CONUS grid, mm/h, −1 missing, −3 no coverage).
@@ -100,6 +103,12 @@ class Settings(BaseSettings):
     rain_threshold_mm_per_hour: float = Field(0.5, ge=0)
     nowcast_ensemble_members: int = Field(20, ge=2, le=50)
     radar_timeout_seconds: float = 20.0
+
+    # Authentication. "dev": the X-User-Id header identifies the user (local development only).
+    # "token": email + password accounts; requests need `Authorization: Bearer <token>`.
+    auth_mode: str = "dev"
+    secret_key: str = ""  # signs session tokens; empty → a generated dev key in backend/.session_key
+    session_ttl_hours: int = Field(720, ge=1, le=8760)
 
     # Monitoring: /api/metrics needs X-Admin-Token equal to this; empty = monitoring disabled.
     admin_token: str = ""  # periodic forecast refresh + replanning proposals

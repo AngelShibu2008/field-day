@@ -56,14 +56,15 @@ def nowcasts(db: Session, location: Location, frames: list[MetricFrame], methods
                     hit = nc.persistence(frames, s.nowcast_horizon_minutes, s.nowcast_step_minutes)
                 elif m == "optical_flow":
                     hit = nc.optical_flow(frames, s.nowcast_horizon_minutes, s.nowcast_step_minutes)
-                else:
-                    hit = nc.steps_ensemble(frames, s.nowcast_horizon_minutes, s.nowcast_ensemble_members)
+                else:  # STEPS is expensive: compute in a background thread, report "computing" meanwhile
+                    hit = _steps_background(key, frames)
             except nc.NowcastUnavailable as exc:
                 hit = exc
             except ImportError as exc:
                 hit = nc.NowcastUnavailable(f"{exc.name} is not installed")
             with _lock:
-                _cache[key] = hit
+                if not isinstance(hit, Computing):
+                    _cache[key] = hit
                 for k in [k for k in _cache if k[0] == location.id and k[1] < init - 3 * 3600]:
                     _cache.pop(k, None)
             if isinstance(hit, nc.Nowcast):
@@ -73,6 +74,37 @@ def nowcasts(db: Session, location: Location, frames: list[MetricFrame], methods
                 db.commit()
         out[m] = hit
     return out
+
+
+class Computing(nc.NowcastUnavailable):
+    """The ensemble nowcast is being computed in the background."""
+
+
+_running: set[tuple] = set()
+
+
+def _steps_background(key: tuple, frames: list[MetricFrame]) -> Any:
+    try:
+        import pysteps  # noqa: F401
+    except Exception as exc:
+        return nc.NowcastUnavailable(f"pySTEPS is not available ({type(exc).__name__})")
+    s = get_settings()
+    with _lock:
+        if key in _running:
+            return Computing("The ensemble nowcast is being computed; try again in about 30 seconds.")
+        _running.add(key)
+
+    def work():
+        try:
+            result: Any = nc.steps_ensemble(frames, s.nowcast_horizon_minutes, s.nowcast_ensemble_members)
+        except Exception as exc:  # keep the failure visible instead of retrying forever
+            result = nc.NowcastUnavailable(f"STEPS failed ({type(exc).__name__}: {exc})"[:300])
+        with _lock:
+            _cache[key] = result
+            _running.discard(key)
+
+    threading.Thread(target=work, name="steps-nowcast", daemon=True).start()
+    return Computing("The ensemble nowcast is being computed; try again in about 30 seconds.")
 
 
 def state(db: Session, location: Location, methods=("persistence", "optical_flow")) -> dict[str, Any]:
@@ -97,8 +129,12 @@ def bounds(frame_center: tuple[float, float], n: int, res_m: float) -> list[list
 
 def frame_meta(location: Location, kind: str, epoch: int, frame_values: np.ndarray, res_m: float, center, lead: int | None = None) -> dict[str, Any]:
     finite = frame_values[np.isfinite(frame_values)]
+    category = {"observed": "observed", "steps": "probabilistic"}.get(kind, "deterministic")
     return {
-        "kind": kind, "observed": kind == "observed", "valid_epoch": epoch,
+        "kind": kind, "observed": kind == "observed", "category": category,
+        "category_label": {"observed": "Observed radar", "deterministic": "Deterministic prediction",
+                           "probabilistic": "Probabilistic prediction (ensemble mean)"}[category],
+        "valid_epoch": epoch,
         "valid_time": datetime.fromtimestamp(epoch, timezone.utc).isoformat(), "lead_min": lead,
         "image_url": f"/api/radar/{location.id}/image/{kind}/{epoch}.png",
         "coverage": round(float(np.isfinite(frame_values).mean()), 4),
@@ -131,7 +167,7 @@ def timeline(db: Session, location: Location, method: str = "optical_flow") -> d
     n = st["nowcasts"][method]
     note = None
     if isinstance(n, nc.Nowcast):
-        grids = n.grids.mean(axis=0) if n.members > 1 else n.grids
+        grids = nc.ensemble_mean(n.grids) if n.members > 1 else n.grids
         for k, lead in enumerate(n.leads_min):
             pred.append(frame_meta(location, method, n.init_epoch + lead * 60, grids[k], n.resolution_m, f0.center, lead))
     else:
@@ -182,6 +218,7 @@ def point_nowcast(db: Session, location: Location, ensemble: bool = False) -> di
         out["methods"][m] = nc.point_summary(n, s.rain_threshold_mm_per_hour) if isinstance(n, nc.Nowcast) else {"available": False, "reason": str(n)}
     if ensemble and not isinstance(st["nowcasts"]["steps"], nc.Nowcast):
         out["available"] = False
+        out["computing"] = isinstance(st["nowcasts"]["steps"], Computing)
         out["reason"] = str(st["nowcasts"]["steps"])
     return out
 
@@ -200,7 +237,7 @@ def image_png(db: Session, location: Location, kind: str, epoch: int) -> bytes |
         if isinstance(n, nc.Nowcast):
             for k, lead in enumerate(n.leads_min):
                 if n.init_epoch + lead * 60 == epoch:
-                    grid = n.grids[:, k].mean(axis=0) if n.members > 1 else n.grids[k]
+                    grid = nc.ensemble_mean(n.grids[:, k]) if n.members > 1 else n.grids[k]
     if grid is None:
         return None
     rgba = colorize(grid)
@@ -242,10 +279,49 @@ def annotate_candidates(db: Session, location: Location, drafts: list[Any], limi
         fused = w * risk["radar_p_rain"] + (1 - w) * p_fc
         d.features.update({"radar_p_rain": round(risk["radar_p_rain"], 4), "radar_max_mmh": round(risk["radar_max_mmh"], 3),
                            "radar_missing": 0.0, "radar_weight": round(w, 3), "radar_age_min": round(age, 1),
+                           "fusion_validated": 0.0,
                            "precip_prob_fused": round(fused * 100, 2)})
         if fused * 100 > limits.max_rain_chance and d.eligible:
             d.eligible = False
             d.violations = list(d.violations) + [f"radar nowcast: rain likely ({fused * 100:.0f}% fused, limit {limits.max_rain_chance}%)"]
             changed += 1
     return {"used": True, "method": n.method, "init_epoch": n.init_epoch, "windows": len(near), "made_ineligible": changed,
-            "fusion": "heuristic: w = 1 − lead/horizon"}
+            "fusion": "heuristic: w = 1 − lead/horizon", "validated": False,
+            "note": "Unvalidated heuristic blend of radar nowcast and forecast; weights are not fitted to verification data."}
+
+
+def session_risks(db: Session, user: Any, location: Location) -> dict[str, Any]:
+    """Radar risk for the user's upcoming sessions (accepted and suggested) inside the nowcast
+    horizon, checked against each activity's own rain limit."""
+    from sqlalchemy import select
+
+    from ...models import Plan
+    from .. import activities, planner
+
+    s = get_settings()
+    now = datetime.now(timezone.utc).timestamp()
+    horizon_end = now + s.nowcast_horizon_minutes * 60
+    plans = list(db.scalars(select(Plan).where(Plan.user_id == user.id, Plan.status.in_(("accepted", "draft", "proposed")))))
+    upcoming = [(p, x) for p in plans for x in p.sessions if x.candidate.end_epoch > now and x.candidate.start_epoch < horizon_end]
+    if not upcoming:
+        return {"available": True, "sessions": [], "note": f"No sessions in the next {s.nowcast_horizon_minutes} minutes."}
+    st = state(db, location, methods=("optical_flow",))
+    if not st["available"]:
+        return {"available": False, "reason": st["reason"]}
+    n = st["nowcasts"]["optical_flow"]
+    if not isinstance(n, nc.Nowcast):
+        return {"available": False, "reason": str(n)}
+    out = []
+    for plan, x in upcoming:
+        g = planner.goal_for(plan, x.candidate)
+        limits, _ = planner.effective_preferences(db, user, location, g)
+        r = nc.window_risk(n, x.candidate.start_epoch, x.candidate.end_epoch, s.rain_threshold_mm_per_hour) or {"radar_missing": 1.0}
+        p = r.get("radar_p_rain")
+        out.append({"session_id": x.id, "plan_id": plan.id, "suggested": plan.status != "accepted",
+                    "activity": g.activity, "activity_label": g.label or activities.label(g.activity),
+                    "start": datetime.fromtimestamp(x.candidate.start_epoch, timezone.utc).isoformat(),
+                    "radar_p_rain": p, "radar_max_mmh": r.get("radar_max_mmh"), "radar_missing": bool(r.get("radar_missing")),
+                    "rain_limit_pct": limits.max_rain_chance,
+                    "over_limit": p is not None and p * 100 > limits.max_rain_chance,
+                    "kind": "spatial fraction within 3 km (heuristic, not calibrated)"})
+    return {"available": True, "method": "optical_flow", "init_epoch": n.init_epoch, "sessions": out}

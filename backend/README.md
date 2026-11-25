@@ -132,12 +132,36 @@ Optional. Set `GEMINI_API_KEY` (with credits or free-tier quota) and `GEMINI_MOD
 
 Requests are rate-limited per user (`ASSISTANT_RATE_LIMIT_PER_MINUTE`), time out after `GEMINI_TIMEOUT_SECONDS`, and every model call is logged with token counts in `llm_usage` (`GET /api/assistant/usage`). If Gemini is off or failing, assistant endpoints return a clear 503 and the rest of the app is unaffected.
 
+## Accounts, migrations, background jobs
+
+- **Authentication**:
+  - `AUTH_MODE=dev` (default) keeps the `X-User-Id` header for local development.
+  - `AUTH_MODE=token` turns on email + password accounts (scrypt) with signed session tokens.
+    Set `SECRET_KEY` to a long random string. "Sign out on all devices" is under You → Privacy.
+- **Migrations**: `python -m backend.migrate` applies Alembic migrations. The baseline revision
+  adopts any existing database without data loss. New schema changes go in
+  `backend/migrations/versions/`.
+- **Token encryption**: `TOKEN_ENCRYPTION_KEY` may list several comma-separated keys (newest
+  first) to rotate keys.
+- **Background jobs**: `BACKGROUND_JOBS_ENABLED=true` re-checks accepted plans against new
+  forecasts and re-syncs Google Calendar every `CALENDAR_SYNC_INTERVAL_SECONDS`. Both only ever
+  *propose* changes.
+
+## Google Calendar event import
+
+Plan tab → **Import calendar** asks Google for read-only access to event details
+(`calendar.events.readonly` and `calendar.calendarlist.readonly`), in addition to freeBusy.
+Events become commitments. Free, declined and working-location events don't block, and you can
+mark any event "Ignore". fieldday never changes your Google events, and titles are never sent to
+Gemini. While your OAuth consent screen is in *Testing*, add each Google account as a test user.
+
 ## Radar, ensemble and personalization settings
 
 All optional with working defaults (see `.env.example`):
 - Radar: `RADAR_PROVIDER` (mrms | none), `MRMS_BASE_URL` (either `…/2D` or `…/data/` works),
   `MRMS_PRODUCT`, `RADAR_HISTORY_MINUTES`, `NOWCAST_HORIZON_MINUTES`. MRMS covers the contiguous
-  US only; elsewhere the radar screen says so. First radar load downloads ~4 MB and takes ~10 s.
+  US only; elsewhere the radar screen says so. With fast-moving rain, STEPS members lose coverage
+  at the domain edge within an hour; raise `RADAR_DOMAIN_KM` (default 120) for longer leads. First radar load downloads ~4 MB and takes ~10 s.
 - Ensemble: `ENSEMBLE_FORECAST_ENABLED`, `ENSEMBLE_MODEL=gfs025`, `CVAR_ALPHA`, `RISK_AVERSION`.
 - Learning: `RANKING_MODEL`, `BANDIT_EXPLORATION`, `BANDIT_SAFE_MARGIN`.
 - Replanning: `REPLAN_IMPROVEMENT_THRESHOLD`, `BACKGROUND_JOBS_ENABLED` (off by default).

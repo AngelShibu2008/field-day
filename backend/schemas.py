@@ -3,7 +3,7 @@
 import datetime as dt
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 HHMM = r"^(([01]\d|2[0-3]):[0-5]\d|24:00)$"
 TimeOfDay = Literal["morning", "midday", "afternoon", "evening"]
@@ -125,6 +125,32 @@ class AvailabilityExceptionIn(_Interval):
 
 class AvailabilityExceptionOut(AvailabilityExceptionIn):
     id: int
+    source: str = "manual"
+    calendar_id: str | None = None
+    title: str | None = None
+    start_epoch: int | None = None
+    end_epoch: int | None = None
+    all_day: bool = False
+    blocking: bool = True
+    excluded: bool = False
+    status_detail: str | None = None
+    recurring: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_row(cls, v):
+        if hasattr(v, "__table__"):
+            d = {c.name: getattr(v, c.name) for c in v.__table__.columns}
+            d["recurring"] = bool(d.get("recurring_event_id"))
+            for k in ("source", "all_day", "blocking", "excluded"):
+                if d.get(k) is None:
+                    d.pop(k)
+            return d
+        return v
+
+
+class ExceptionPatch(BaseModel):
+    excluded: bool = Field(description="True = ignore this commitment when scheduling")
 
 
 class AvailabilityOut(BaseModel):
@@ -143,6 +169,34 @@ class GoalIn(BaseModel):
     max_sessions_per_day: int | None = Field(
         None, ge=1, le=10, description="None → 1 when separate_days, otherwise unlimited"
     )
+    label: str | None = Field(None, max_length=64, description="Display name (e.g. for a custom activity)")
+    location_id: int | None = Field(None, description="Where this activity happens; default: current location")
+    priority: int = Field(2, ge=1, le=3, description="1 low · 2 normal · 3 high (filled first)")
+    limits_override: dict | None = Field(None, description="Per-activity hard limits (WeatherLimits fields)")
+    preferred_override: dict | None = Field(None, description="Per-activity soft preferences (PreferredConditions fields)")
+
+    @field_validator("activity")
+    @classmethod
+    def _activity(cls, v: str) -> str:
+        from .services.activities import normalize
+
+        return normalize(v)
+
+    @field_validator("limits_override")
+    @classmethod
+    def _limits(cls, v):
+        if v is None:
+            return None
+        WeatherLimits(**v)  # validates the given fields; only these override the location's limits
+        return v
+
+    @field_validator("preferred_override")
+    @classmethod
+    def _preferred(cls, v):
+        if v is None:
+            return None
+        PreferredConditions(**v)
+        return v
 
 
 class GoalPatch(BaseModel):
@@ -154,11 +208,32 @@ class GoalPatch(BaseModel):
     prep_minutes: int | None = Field(None, ge=0, le=240)
     travel_minutes: int | None = Field(None, ge=0, le=240)
     max_sessions_per_day: int | None = Field(None, ge=1, le=10)
+    label: str | None = Field(None, max_length=64)
+    location_id: int | None = None
+    priority: int | None = Field(None, ge=1, le=3)
+    limits_override: dict | None = None
+    preferred_override: dict | None = None
+    active: bool | None = None
+
+    @field_validator("activity")
+    @classmethod
+    def _activity(cls, v):
+        from .services.activities import normalize
+
+        return None if v is None else normalize(v)
 
 
 class GoalOut(GoalIn):
     id: int
     active: bool
+    activity_label: str | None = None
+
+    @model_validator(mode="after")
+    def _label(self):
+        from .services.activities import label
+
+        self.activity_label = self.label or label(self.activity)
+        return self
 
 
 # ── Plans ──────────────────────────────────────────────────────────────────
@@ -174,6 +249,7 @@ class CandidatesIn(BaseModel):
 class GeneratePlanIn(BaseModel):
     location_id: int
     goal_id: int
+    goal_ids: list[int] | None = Field(None, max_length=10, description="Further goals to optimize jointly with goal_id")
     refresh_weather: bool = False
     profile: Literal["balanced", "weather_first", "convenience_first", "reliability_first", "stability_first"] = "balanced"
 

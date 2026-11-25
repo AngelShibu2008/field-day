@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
@@ -20,6 +21,7 @@ from typing import Protocol
 import httpx
 import numpy as np
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...config import get_settings
@@ -33,6 +35,15 @@ CONUS = (20.0, 55.0, -130.0, -60.0)  # lat min, lat max, lon min, lon max of the
 
 class RadarUnavailable(Exception):
     pass
+
+
+_locks: dict[int, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _location_lock(location_id: int) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(location_id, threading.Lock())
 
 
 class RadarProvider(Protocol):
@@ -131,6 +142,12 @@ class MRMSProvider:
         return path
 
     def frames(self, db: Session, location: Location) -> list[MetricFrame]:
+        # Parallel requests (the radar screen loads several views at once) must not ingest the
+        # same file twice: one ingestion per location at a time.
+        with _location_lock(location.id):
+            return self._frames(db, location)
+
+    def _frames(self, db: Session, location: Location) -> list[MetricFrame]:
         s = get_settings()
         if not (CONUS[0] <= location.lat <= CONUS[1] and CONUS[2] <= location.lon <= CONUS[3]):
             raise RadarUnavailable("This location is outside NOAA MRMS coverage (contiguous US).")
@@ -156,7 +173,10 @@ class MRMSProvider:
                 if row is not None:
                     db.delete(row)
                     db.flush()
-                save_frame(db, location, frame, self.name, s.radar_product, name)
+                try:
+                    save_frame(db, location, frame, self.name, s.radar_product, name)
+                except IntegrityError:  # stored meanwhile by another process: keep theirs
+                    db.rollback()
             out.append(frame)
         db.commit()
         if not out:
