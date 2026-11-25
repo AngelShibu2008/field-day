@@ -1,0 +1,7 @@
+# Optional research extras (Phase 6 and pySTEPS). Not needed to run the app.
+# macOS: pySTEPS and LightGBM need OpenMP → `brew install libomp` first,
+# or install pySTEPS from conda-forge: `conda install -c conda-forge pysteps`.
+pysteps>=1.10
+scikit-learn>=1.4
+gymnasium>=0.29
+alembic>=1.13

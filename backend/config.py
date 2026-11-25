@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -20,28 +20,113 @@ class Settings(BaseSettings):
     weather_forecast_days: int = Field(3, ge=1, le=14)
     weather_cache_ttl_seconds: int = Field(3600, ge=0)
     weather_timeout_seconds: float = 10.0
+    weather_max_retries: int = Field(3, ge=0, le=8)  # retries on timeouts, 429 and 5xx
 
-    # Gemini: explanations (optional)
+    # Gemini: natural-language interface only. It never makes scheduling decisions; every
+    # number it reports comes from a backend tool. The app works fully without it.
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.8-flash"
-    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
-    gemini_timeout_seconds: float = 20.0
+    gemini_model: str = "gemini-3.8-flash"  # verified with models.list on 2026-11-24
+    gemini_enabled: bool = True  # also requires a key
+    gemini_timeout_seconds: float = 30.0
+    assistant_rate_limit_per_minute: int = Field(10, ge=1)
+    assistant_max_tool_rounds: int = Field(6, ge=1, le=12)
+
+    # Google Calendar (OAuth 2.0 web-server flow)
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/auth/google/callback"
+    frontend_url: str = "http://localhost:8443"  # where the OAuth callback sends the browser back
+    # Fernet key for OAuth tokens at rest. Empty → a development key is generated in
+    # backend/.token_key (git-ignored). Set it explicitly in production.
+    token_encryption_key: str = ""
+
+    # NOAA NWS alerts: api.weather.gov requires an identifying User-Agent (app + contact).
+    nws_user_agent: str = ""
 
     # App
     database_url: str = f"sqlite:///{BACKEND_DIR / 'fieldday.db'}"
     cors_origins: str = "http://localhost:8443,http://localhost:5173"
     cors_origin_regex: str = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"  # any local dev port
-    candidate_step_minutes: int = Field(30, ge=5)
-    optimizer_time_limit_seconds: float = 5.0
+    candidate_step_minutes: int = Field(  # sliding-window stride
+        15, ge=5, validation_alias=AliasChoices("candidate_step_minutes", "candidate_interval_minutes")
+    )
+    planning_horizon_days: int = Field(7, ge=1, le=14)  # days to plan; beyond the forecast = provisional
+    optimizer_time_limit_seconds: float = Field(
+        5.0, gt=0, validation_alias=AliasChoices("optimizer_time_limit_seconds", "optimization_timeout_seconds")
+    )
     model_dir: Path = BACKEND_DIR / "model_artifacts"
+    data_dir: Path = BACKEND_DIR / "data"  # ensemble arrays, radar frames (git-ignored)
+
+    # Personalization (Phase 4). RANKING_MODEL: "bayesian_pairwise" (learned once the user has
+    # feedback; the manual utility until then) or "utility" (never learn). Other values act as
+    # "bayesian_pairwise"; an active offline LightGBM model always takes precedence.
+    ranking_model: str = "bayesian_pairwise"
+    online_learning_enabled: bool = True  # record feedback into the posterior
+    personalization_min_observations: int = Field(1, ge=0)  # feedback needed before the learned ranker is used
+    bandit_exploration: float = Field(0.5, ge=0, le=3)  # Thompson sampling scale on the posterior sd; 0 = no exploration
+    bandit_safe_margin: float = Field(0.15, ge=0, le=1)  # explore only windows within this utility of the best
+    bandit_seed: int | None = None  # fixed seed for reproducible sampling (tests, simulations)
+    calibration_max_comparisons: int = Field(12, ge=1, le=50)
+
+    # Probabilistic optimization (Phase 3): Open-Meteo ensemble members as weather scenarios.
+    ensemble_forecast_enabled: bool = True
+    ensemble_api_url: str = "https://ensemble-api.open-meteo.com/v1/ensemble"
+    ensemble_model: str = "gfs025"  # 31 members (control + 30), verified against the live API
+    ensemble_cache_ttl_seconds: int = 3 * 3600
+    ensemble_timeout_seconds: float = 15.0
+    cvar_alpha: float = Field(0.9, ge=0.5, lt=1.0)
+    risk_aversion: float = Field(0.5, ge=0, le=5)  # λ on CVaR of weather shortfall (sessions)
+    wet_precip_mm_per_hour: float = Field(0.3, ge=0)  # a member hour above this washes a session out
+    stability_weight: float = Field(0.3, ge=0, le=2)  # utility bonus for keeping an accepted session
+    stability_tau_hours: float = Field(24.0, gt=0)  # near-term sessions get the larger bonus
+    replan_improvement_threshold: float = Field(0.05, ge=0)  # utility units; below this no new plan is proposed
+    replan_interval_seconds: int = Field(3600, ge=60)  # background check for distant sessions
+    background_jobs_enabled: bool = False
+
+    # Radar (Phase 2): NOAA MRMS PrecipRate (verified 2026-11-24: 2-minute files under /2D/PrecipRate/,
+    # GRIB2 + gzip, 0.01° CONUS grid, mm/h, −1 missing, −3 no coverage).
+    radar_enabled: bool = True
+    radar_provider: str = "mrms"  # mrms | none
+    mrms_base_url: str = "https://mrms.ncep.noaa.gov/2D"  # ".../data/" also works (normalized)
+    radar_product: str = Field("PrecipRate", validation_alias=AliasChoices("radar_product", "mrms_product"))
+    radar_history_minutes: int | None = None  # if set, frames = history / interval + 1
+    radar_domain_km: float = Field(120.0, ge=20, le=400)  # square crop around the location
+    radar_resolution_km: float = Field(1.0, ge=0.5, le=5)  # metric grid spacing after reprojection
+    radar_frames: int = Field(6, ge=2, le=24)  # observed frames kept in the buffer
+    radar_frame_interval_minutes: int = Field(10, ge=2, le=30)
+    radar_max_age_minutes: int = Field(30, ge=5)  # older latest frame → radar treated as unavailable
+    nowcast_horizon_minutes: int = Field(90, ge=10, le=180)
+    nowcast_step_minutes: int = Field(5, ge=2, le=15)
+    rain_threshold_mm_per_hour: float = Field(0.5, ge=0)
+    nowcast_ensemble_members: int = Field(20, ge=2, le=50)
+    radar_timeout_seconds: float = 20.0
+
+    # Monitoring: /api/metrics needs X-Admin-Token equal to this; empty = monitoring disabled.
+    admin_token: str = ""  # periodic forecast refresh + replanning proposals
+
+    @property
+    def mrms_root(self) -> str:
+        """Base URL of the 2D product directories, whatever form MRMS_BASE_URL takes."""
+        base = (self.mrms_base_url or "https://mrms.ncep.noaa.gov/2D").rstrip("/")
+        return base if base.endswith("/2D") else base + "/2D"
+
+    @property
+    def radar_frame_count(self) -> int:
+        if self.radar_history_minutes:
+            return max(2, min(24, self.radar_history_minutes // self.radar_frame_interval_minutes + 1))
+        return self.radar_frames
+
+    @property
+    def gemini_active(self) -> bool:
+        return self.gemini_enabled and bool(self.gemini_api_key.strip())
+
+    @property
+    def google_configured(self) -> bool:
+        return bool(self.google_client_id.strip() and self.google_client_secret.strip())
 
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
-
-    @property
-    def gemini_enabled(self) -> bool:
-        return bool(self.gemini_api_key.strip())
 
 
 @lru_cache

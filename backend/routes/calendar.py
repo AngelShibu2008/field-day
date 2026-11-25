@@ -1,0 +1,144 @@
+"""Google Calendar endpoints. Manual availability and .ics export keep working without OAuth."""
+
+from datetime import datetime, timezone
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from ..config import get_settings
+from ..deps import DB, CurrentUser
+from ..models import CalendarEvent, Plan, PlannedSession
+from ..services import google_calendar as gc
+
+router = APIRouter(prefix="/api/calendar")
+callback_router = APIRouter()  # /auth/google/callback must match GOOGLE_REDIRECT_URI exactly
+
+
+class SyncIn(BaseModel):
+    days: int = Field(7, ge=1, le=31)
+    calendars: list[str] | None = Field(None, max_length=10, description="Calendar IDs; default: the saved selection")
+
+
+class EventIn(BaseModel):
+    session_id: int
+    confirm: bool = Field(False, description="Must be true: the user confirmed adding this event")
+
+
+class EventPatch(BaseModel):
+    session_id: int | None = Field(None, description="Session whose times the event should take; default: the original")
+    confirm: bool = False
+
+
+def _guarded(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except gc.CalendarError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from None
+
+
+def _session(db, user, session_id: int) -> tuple[PlannedSession, Plan]:
+    session = db.get(PlannedSession, session_id)
+    plan = db.get(Plan, session.plan_id) if session else None
+    if session is None or plan is None or plan.user_id != user.id:
+        raise HTTPException(404, "Session not found")
+    return session, plan
+
+
+def _event_out(e: CalendarEvent) -> dict:
+    return {"event_id": e.google_event_id, "session_id": e.session_id, "plan_id": e.plan_id, "status": e.status,
+            "start_epoch": e.start_epoch, "end_epoch": e.end_epoch}
+
+
+@router.get("/connect")
+def connect(user: CurrentUser, db: DB, write: bool = False, calendar_list: bool = False):
+    """Returns the Google consent URL; the frontend navigates there. `write` adds event creation."""
+    return _guarded(gc.start_authorization, db, user, write=write, calendar_list=calendar_list)
+
+
+@callback_router.get("/auth/google/callback")
+def oauth_callback(db: DB, state: str = "", code: str = "", error: str = ""):
+    front = get_settings().frontend_url.rstrip("/")
+    if error or not code or not state:
+        return RedirectResponse(f"{front}/?{urlencode({'calendar': 'error', 'reason': error or 'missing_code'})}", 302)
+    try:
+        gc.complete_authorization(db, state, code)
+    except gc.CalendarError as exc:
+        return RedirectResponse(f"{front}/?{urlencode({'calendar': 'error', 'reason': str(exc)[:200]})}", 302)
+    return RedirectResponse(f"{front}/?calendar=connected", 302)
+
+
+@router.get("/status")
+def status(user: CurrentUser, db: DB):
+    s = get_settings()
+    conn = gc.get_connection(db, user)
+    events = db.scalars(select(CalendarEvent).where(CalendarEvent.user_id == user.id, CalendarEvent.status == "active")).all()
+    return {
+        "configured": s.google_configured,
+        "connected": conn is not None,
+        "status": conn.status if conn else None,
+        "can_read_availability": gc.has_scope(conn, gc.SCOPE_FREEBUSY),
+        "can_write_events": gc.has_scope(conn, gc.SCOPE_EVENTS),
+        "selected_calendars": conn.selected_calendars if conn else [],
+        "last_sync_at": conn.last_sync_at if conn else None,
+        "last_error": conn.last_error if conn else None,
+        "app_events": [_event_out(e) for e in events],
+    }
+
+
+@router.post("/sync")
+def sync(body: SyncIn, user: CurrentUser, db: DB):
+    return _guarded(gc.sync_busy, db, user, body.days, body.calendars)
+
+
+@router.get("/availability")
+def availability(user: CurrentUser, db: DB, days: int = 7):
+    """Merged busy intervals from Google (times only), in UTC and the user's local time."""
+    tz = ZoneInfo(user.timezone or "UTC")
+    now = int(datetime.now(timezone.utc).timestamp())
+    busy = gc.busy_intervals(db, user.id, now, now + days * 86400)
+    conn = gc.get_connection(db, user)
+    return {
+        "connected": conn is not None,
+        "last_sync_at": conn.last_sync_at if conn else None,
+        "timezone": tz.key,
+        "busy": [{"start_utc": datetime.fromtimestamp(s, timezone.utc).isoformat(), "end_utc": datetime.fromtimestamp(e, timezone.utc).isoformat(),
+                  "start_local": datetime.fromtimestamp(s, tz).isoformat(), "end_local": datetime.fromtimestamp(e, tz).isoformat()} for s, e in busy],
+    }
+
+
+@router.post("/events", status_code=201)
+def create_event(body: EventIn, user: CurrentUser, db: DB):
+    if not body.confirm:
+        raise HTTPException(400, "Adding a calendar event needs explicit confirmation (confirm: true).")
+    session, plan = _session(db, user, body.session_id)
+    event, created = _guarded(gc.create_event, db, user, session, plan)
+    return {**_event_out(event), "created": created}
+
+
+@router.patch("/events/{event_id}")
+def update_event(event_id: str, body: EventPatch, user: CurrentUser, db: DB):
+    if not body.confirm:
+        raise HTTPException(400, "Changing a calendar event needs explicit confirmation (confirm: true).")
+    tracked = db.scalar(select(CalendarEvent).where(CalendarEvent.user_id == user.id, CalendarEvent.google_event_id == event_id))
+    if tracked is None:
+        raise HTTPException(404, "That event wasn't created by fieldday, so it won't be changed.")
+    session, plan = _session(db, user, body.session_id or tracked.session_id)
+    return _event_out(_guarded(gc.update_event, db, user, event_id, session, plan))
+
+
+@router.delete("/events/{event_id}", status_code=204)
+def delete_event(event_id: str, user: CurrentUser, db: DB, confirm: bool = False):
+    if not confirm:
+        raise HTTPException(400, "Deleting a calendar event needs explicit confirmation (?confirm=true).")
+    _guarded(gc.delete_event, db, user, event_id)
+
+
+@router.delete("/connection", status_code=204)
+def disconnect(user: CurrentUser, db: DB):
+    """Revokes the Google token and deletes stored tokens and busy intervals."""
+    if not gc.disconnect(db, user):
+        raise HTTPException(404, "Google Calendar isn't connected")

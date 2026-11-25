@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Iterator
 
 from sqlalchemy import create_engine
@@ -24,7 +25,42 @@ def get_db() -> Iterator[Session]:
         db.close()
 
 
+def ensure_schema(bind=None) -> list[str]:
+    """Additive migration: add columns that exist in the models but not in the database.
+
+    `create_all` creates missing tables but never alters existing ones, and the local SQLite
+    file already holds user data. New columns must therefore be nullable or have a
+    `server_default`. Alembic replaces this in Phase 5. Returns the statements it ran.
+    """
+    from sqlalchemy import inspect, text
+
+    bind = bind or engine
+    inspector = inspect(bind)
+    existing_tables = set(inspector.get_table_names())
+    statements: list[str] = []
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        have = {c["name"] for c in inspector.get_columns(table.name)}
+        for column in table.columns:
+            if column.name in have:
+                continue
+            if not column.nullable and column.server_default is None:
+                raise RuntimeError(f"Cannot add NOT NULL column {table.name}.{column.name} without a default")
+            ddl = f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {column.type.compile(bind.dialect)}'
+            if column.server_default is not None:
+                ddl += f" DEFAULT {column.server_default.arg}"
+            statements.append(ddl)
+    if statements:
+        with bind.begin() as conn:
+            for ddl in statements:
+                conn.execute(text(ddl))
+    return statements
+
+
 def init_db() -> None:
     from . import models  # noqa: F401  (registers tables)
 
     Base.metadata.create_all(engine)
+    for ddl in ensure_schema():
+        logging.getLogger(__name__).info("Schema migration: %s", ddl)

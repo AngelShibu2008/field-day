@@ -102,6 +102,9 @@ class Goal(Base):
     sessions_per_week: Mapped[int] = mapped_column(Integer)
     separate_days: Mapped[bool] = mapped_column(Boolean, default=True)
     min_gap_minutes: Mapped[int] = mapped_column(Integer, default=0)
+    prep_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    travel_minutes: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    max_sessions_per_day: Mapped[int | None] = mapped_column(Integer)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -145,6 +148,8 @@ class Plan(Base):
     model_version_id: Mapped[int | None] = mapped_column(ForeignKey("model_versions.id"))
     ranker_name: Mapped[str] = mapped_column(String(64), default="baseline")
     forecast_snapshot_id: Mapped[int] = mapped_column(ForeignKey("forecast_snapshots.id"))
+    ensemble_snapshot_id: Mapped[int | None] = mapped_column(Integer)
+    profile: Mapped[str | None] = mapped_column(String(24))  # balanced | weather_first | …
     notes: Mapped[str | None] = mapped_column(Text)
     changes: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)  # diff vs parent
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -158,6 +163,7 @@ class Plan(Base):
     sessions: Mapped[list["PlannedSession"]] = relationship(
         back_populates="plan", cascade="all, delete-orphan"
     )
+    optimization_runs: Mapped[list["OptimizationRun"]] = relationship(cascade="all, delete-orphan")
 
 
 class Candidate(Base):
@@ -186,9 +192,31 @@ class PlannedSession(Base):
     locked: Mapped[bool] = mapped_column(Boolean, default=False)
     explanation: Mapped[str | None] = mapped_column(Text)
     alternative_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    outcome: Mapped[str | None] = mapped_column(String(24))  # completed | weather_cancelled | … (latest)
 
     plan: Mapped[Plan] = relationship(back_populates="sessions")
     candidate: Mapped[Candidate] = relationship()
+
+
+class OptimizationRun(Base):
+    """One solver call: what was asked, what came back, and the greedy baseline for comparison."""
+
+    __tablename__ = "optimization_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(ForeignKey("plans.id"), index=True)
+    solver: Mapped[str] = mapped_column(String(32))  # "cp-sat"
+    status: Mapped[str] = mapped_column(String(32))  # OPTIMAL | FEASIBLE | INFEASIBLE | …
+    objective: Mapped[float | None] = mapped_column(Float)
+    best_bound: Mapped[float | None] = mapped_column(Float)
+    runtime_ms: Mapped[float] = mapped_column(Float)
+    selected: Mapped[int] = mapped_column(Integer)
+    target: Mapped[int] = mapped_column(Integer)
+    shortfall: Mapped[int] = mapped_column(Integer)
+    greedy_objective: Mapped[float | None] = mapped_column(Float)
+    greedy_selected: Mapped[int | None] = mapped_column(Integer)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # reasons, params
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Feedback(Base):
@@ -199,4 +227,322 @@ class Feedback(Base):
     candidate_id: Mapped[int] = mapped_column(ForeignKey("candidates.id"), index=True)
     rating: Mapped[int] = mapped_column(Integer)  # 0 (bad) … 4 (great)
     reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Google Calendar ────────────────────────────────────────────────────────
+
+
+class CalendarConnection(Base):
+    """One Google connection per user. Tokens are Fernet-encrypted at rest."""
+
+    __tablename__ = "calendar_connections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, index=True)
+    provider: Mapped[str] = mapped_column(String(16), default="google")
+    scopes: Mapped[list[str]] = mapped_column(JSON, default=list)  # granted scopes
+    access_token_enc: Mapped[str] = mapped_column(Text)
+    refresh_token_enc: Mapped[str | None] = mapped_column(Text)
+    expires_at: Mapped[int | None] = mapped_column(Integer)  # epoch seconds
+    selected_calendars: Mapped[list[str]] = mapped_column(JSON, default=lambda: ["primary"])
+    status: Mapped[str] = mapped_column(String(24), default="connected")  # | reauth_required
+    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
+class OAuthState(Base):
+    """Pending authorization request: single use, expires after 10 minutes."""
+
+    __tablename__ = "oauth_states"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    state_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)  # sha256(state)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    code_verifier_enc: Mapped[str] = mapped_column(Text)  # PKCE verifier, encrypted
+    scopes: Mapped[list[str]] = mapped_column(JSON)
+    expires_at: Mapped[int] = mapped_column(Integer)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class CalendarBusyInterval(Base):
+    """Busy time from freeBusy, UTC epochs. No titles or attendees are ever stored."""
+
+    __tablename__ = "calendar_busy_intervals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    start_epoch: Mapped[int] = mapped_column(Integer)
+    end_epoch: Mapped[int] = mapped_column(Integer)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CalendarEvent(Base):
+    """An event this app created. Only these are ever updated or deleted."""
+
+    __tablename__ = "calendar_events"
+    __table_args__ = (UniqueConstraint("user_id", "session_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    session_id: Mapped[int] = mapped_column(Integer)
+    plan_id: Mapped[int] = mapped_column(Integer)
+    google_event_id: Mapped[str] = mapped_column(String(128), unique=True)
+    calendar_id: Mapped[str] = mapped_column(String(255), default="primary")
+    start_epoch: Mapped[int] = mapped_column(Integer)
+    end_epoch: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default="active")  # | deleted
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+# ── Assistant ──────────────────────────────────────────────────────────────
+
+
+class LlmUsage(Base):
+    __tablename__ = "llm_usage"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    purpose: Mapped[str] = mapped_column(String(32))  # chat | parse-preferences | …
+    model: Mapped[str] = mapped_column(String(64))
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    latency_ms: Mapped[float] = mapped_column(Float, default=0)
+    status: Mapped[str] = mapped_column(String(16))  # ok | error
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AssistantProposal(Base):
+    """A change the assistant (or API) proposes. Nothing changes until the user confirms."""
+
+    __tablename__ = "assistant_proposals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    summary: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # applied | rejected | expired | failed
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    source: Mapped[str] = mapped_column(String(16), default="assistant")
+    expires_at: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class FeedbackObservation(Base):
+    """Structured feedback extracted from free text: a *proposed* observation until confirmed."""
+
+    __tablename__ = "feedback_observations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    session_id: Mapped[int | None] = mapped_column(Integer)
+    candidate_id: Mapped[int | None] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(24))
+    text: Mapped[str] = mapped_column(Text)
+    structured: Mapped[dict[str, Any]] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(16), default="proposed")  # confirmed | rejected
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Personalization (Phase 4) ──────────────────────────────────────────────
+
+
+class RecommendationImpression(Base):
+    """A window the API served for display: a planned session or one of its alternatives.
+
+    One plan is one recommendation request (query group). Windows never served are absent here,
+    so they are never treated as rejected.
+    """
+
+    __tablename__ = "recommendation_impressions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    plan_id: Mapped[int] = mapped_column(Integer, index=True)
+    candidate_id: Mapped[int] = mapped_column(Integer, index=True)
+    role: Mapped[str] = mapped_column(String(16))  # session | alternative
+    position: Mapped[int] = mapped_column(Integer)  # order within the role
+    rank: Mapped[int | None] = mapped_column(Integer)  # ranker position among eligible windows
+    policy: Mapped[str] = mapped_column(String(48))  # ranker name
+    mean_utility: Mapped[float | None] = mapped_column(Float)
+    sd_utility: Mapped[float | None] = mapped_column(Float)
+    sampled_utility: Mapped[float | None] = mapped_column(Float)
+    explored: Mapped[bool] = mapped_column(Boolean, default=False)
+    seed: Mapped[int | None] = mapped_column(Integer)
+    exploration: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class InteractionEvent(Base):
+    """A raw outcome, stored before (and independently of) any reward computed from it."""
+
+    __tablename__ = "interaction_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))  # see services/preferences.INTERACTION_KINDS
+    activity: Mapped[str] = mapped_column(String(32), default="run")
+    plan_id: Mapped[int | None] = mapped_column(Integer)
+    session_id: Mapped[int | None] = mapped_column(Integer)
+    candidate_id: Mapped[int | None] = mapped_column(Integer)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    source: Mapped[str] = mapped_column(String(16), default="user")  # user | assistant
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RewardEvent(Base):
+    """Reward derived from one interaction event by a versioned reward function."""
+
+    __tablename__ = "reward_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    interaction_id: Mapped[int] = mapped_column(ForeignKey("interaction_events.id"), index=True)
+    activity: Mapped[str] = mapped_column(String(32))
+    candidate_id: Mapped[int] = mapped_column(Integer, index=True)
+    reward: Mapped[float] = mapped_column(Float)
+    reward_function: Mapped[str] = mapped_column(String(16))
+    phi: Mapped[list[float]] = mapped_column(JSON)  # preference features at recommendation time
+    feature_schema: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PreferenceComparison(Base):
+    """A pairwise question (calibration) or a revealed preference (the user moved a run)."""
+
+    __tablename__ = "preference_comparisons"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    activity: Mapped[str] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(16))  # calibration | session_move
+    location_id: Mapped[int | None] = mapped_column(Integer)
+    start_a: Mapped[int] = mapped_column(Integer)
+    start_b: Mapped[int] = mapped_column(Integer)
+    phi_a: Mapped[list[float]] = mapped_column(JSON)
+    phi_b: Mapped[list[float]] = mapped_column(JSON)
+    display_a: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    display_b: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    feature_schema: Mapped[int] = mapped_column(Integer)
+    selection: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)  # EIG, predicted p, focus
+    choice: Mapped[str | None] = mapped_column(String(8))  # a | b | skip; None = not answered
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PreferencePosterior(Base):
+    """Snapshot of a user's posterior after each update (history; the latest row is current)."""
+
+    __tablename__ = "preference_posteriors"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    activity: Mapped[str] = mapped_column(String(32))
+    feature_names: Mapped[list[str]] = mapped_column(JSON)
+    feature_schema: Mapped[int] = mapped_column(Integer)
+    prior_mean: Mapped[list[float]] = mapped_column(JSON)
+    prior_sd: Mapped[float] = mapped_column(Float)
+    mean: Mapped[list[float]] = mapped_column(JSON)
+    cov: Mapped[list[list[float]]] = mapped_column(JSON)
+    n_comparisons: Mapped[int] = mapped_column(Integer)
+    n_rewards: Mapped[int] = mapped_column(Integer)
+    iterations: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Probabilistic optimization and replanning (Phase 3) ───────────────────
+
+
+class EnsembleSnapshot(Base):
+    """Ensemble forecast metadata; the member arrays live in a JSON file under data/ensembles/."""
+
+    __tablename__ = "ensemble_snapshots"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("locations.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32), default="open-meteo")
+    model: Mapped[str] = mapped_column(String(32))
+    members: Mapped[int] = mapped_column(Integer)
+    hours: Mapped[int] = mapped_column(Integer)
+    first_epoch: Mapped[int] = mapped_column(Integer)
+    last_epoch: Mapped[int] = mapped_column(Integer)
+    path: Mapped[str] = mapped_column(String(512))
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RiskEvaluation(Base):
+    __tablename__ = "risk_evaluations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_id: Mapped[int] = mapped_column(Integer, index=True)
+    method: Mapped[str] = mapped_column(String(32))  # ensemble-cvar | unavailable
+    ensemble_snapshot_id: Mapped[int | None] = mapped_column(Integer)
+    alpha: Mapped[float] = mapped_column(Float)
+    members: Mapped[int] = mapped_column(Integer, default=0)
+    expected_shortfall: Mapped[float | None] = mapped_column(Float)
+    cvar: Mapped[float | None] = mapped_column(Float)
+    p_goal_met: Mapped[float | None] = mapped_column(Float)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ReplanningEvent(Base):
+    __tablename__ = "replanning_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    plan_id: Mapped[int] = mapped_column(Integer, index=True)
+    plan_version: Mapped[int] = mapped_column(Integer)
+    trigger: Mapped[str] = mapped_column(String(32))  # manual | forecast | radar | calendar | schedule | preferences
+    idempotency_key: Mapped[str | None] = mapped_column(String(64), index=True)
+    improvement: Mapped[float | None] = mapped_column(Float)
+    threshold: Mapped[float] = mapped_column(Float)
+    safety_violations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    proposed_plan_id: Mapped[int | None] = mapped_column(Integer)
+    decision: Mapped[str] = mapped_column(String(24))  # proposed | not_worth_it | conflict
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ── Radar (Phase 2) ────────────────────────────────────────────────────────
+
+
+class RadarFrame(Base):
+    """One observed radar frame cropped + reprojected around a location; array in data/radar/."""
+
+    __tablename__ = "radar_frames"
+    __table_args__ = (UniqueConstraint("location_id", "product", "valid_epoch"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("locations.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32))  # mrms | fixture
+    product: Mapped[str] = mapped_column(String(32))
+    valid_epoch: Mapped[int] = mapped_column(Integer, index=True)
+    source_file: Mapped[str] = mapped_column(String(255))
+    path: Mapped[str] = mapped_column(String(512))
+    resolution_m: Mapped[float] = mapped_column(Float)
+    shape: Mapped[list[int]] = mapped_column(JSON)
+    coverage: Mapped[float] = mapped_column(Float)  # fraction of cells with valid data
+    max_mmh: Mapped[float | None] = mapped_column(Float)
+    point_mmh: Mapped[float | None] = mapped_column(Float)  # at the location; None = no coverage
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class NowcastRun(Base):
+    __tablename__ = "nowcast_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    location_id: Mapped[int] = mapped_column(ForeignKey("locations.id"), index=True)
+    method: Mapped[str] = mapped_column(String(32))  # persistence | optical_flow | steps
+    init_epoch: Mapped[int] = mapped_column(Integer)  # latest observation used
+    horizon_minutes: Mapped[int] = mapped_column(Integer)
+    step_minutes: Mapped[int] = mapped_column(Integer)
+    members: Mapped[int] = mapped_column(Integer, default=1)
+    path: Mapped[str | None] = mapped_column(String(512))  # predicted grids (.npz)
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

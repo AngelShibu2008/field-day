@@ -13,6 +13,7 @@ from ..schemas import (
     AvailabilityRuleOut,
     GoalIn,
     GoalOut,
+    GoalPatch,
     LocationCreate,
     LocationOut,
     PreferencesIn,
@@ -86,6 +87,30 @@ def location_forecast(location_id: int, user: CurrentUser, db: DB, refresh: bool
     location = owned(db.get(Location, location_id), user, "Location")
     snapshot = weather.get_forecast(db, location, force_refresh=refresh)
     return {"snapshot_id": snapshot.id, "retrieved_at": snapshot.retrieved_at, **snapshot.values}
+
+
+@router.get("/weather/{location_id}")
+def location_weather(location_id: int, user: CurrentUser, db: DB, refresh: bool = False):
+    """Current conditions plus the normalized forecast (issuance and valid times included)."""
+    location = owned(db.get(Location, location_id), user, "Location")
+    snapshot = weather.get_forecast(db, location, force_refresh=refresh)
+    try:
+        current = weather.fetch_current(location.provider_ref)
+        current_error = None
+    except weather.WeatherError as exc:
+        current, current_error = None, str(exc)
+    return {
+        "location": {"id": location.id, "name": location.name, "timezone": location.timezone},
+        "current": current,
+        "current_error": current_error,
+        "forecast": {
+            "snapshot_id": snapshot.id,
+            "retrieved_at": snapshot.retrieved_at,
+            "issued_at": snapshot.values.get("issued_at"),
+            "stale": bool(snapshot.values.get("stale")),
+            "days": snapshot.values["days"],
+        },
+    }
 
 
 # ── Weather limits & preferences ───────────────────────────────────────────
@@ -189,6 +214,15 @@ def create_goal(body: GoalIn, user: CurrentUser, db: DB):
 def update_goal(goal_id: int, body: GoalIn, user: CurrentUser, db: DB):
     goal = owned(db.get(Goal, goal_id), user, "Goal")
     for field, value in body.model_dump().items():
+        setattr(goal, field, value)
+    db.commit()
+    return goal
+
+
+@router.patch("/goals/{goal_id}", response_model=GoalOut)
+def patch_goal(goal_id: int, body: GoalPatch, user: CurrentUser, db: DB):
+    goal = owned(db.get(Goal, goal_id), user, "Goal")
+    for field, value in body.model_dump(exclude_unset=True).items():
         setattr(goal, field, value)
     db.commit()
     return goal

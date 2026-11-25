@@ -1,6 +1,6 @@
 # fieldday backend
 
-A Python FastAPI service that builds weather-aware running schedules. The pipeline is: forecast → candidate windows → ranker → CP-SAT optimizer → explanations.
+A Python FastAPI service that builds weather-aware exercise schedules. The pipeline is: forecast → candidate windows → deterministic utility ranking → CP-SAT optimization → validation → explanations. Decisions come only from those algorithms. An optional Gemini assistant and a Google Calendar connection sit on top (see below). See [ARCHITECTURE.md](../ARCHITECTURE.md), [ALGORITHMS.md](../ALGORITHMS.md) and [API_DOCUMENTATION.md](../API_DOCUMENTATION.md) at the repo root.
 
 ## Environment variables and API keys
 
@@ -18,20 +18,10 @@ cp backend/.env.example backend/.env   # then fill in the keys
 | `WEATHER_FORECAST_DAYS` | `3` | Days of hourly forecast to plan over (the free plan allows up to 3) |
 | `WEATHER_CACHE_TTL_SECONDS` | `3600` | How long a stored forecast snapshot is reused before a new fetch |
 | `WEATHERAPI_BASE_URL` | `https://api.weatherapi.com/v1` | |
-| `WEATHER_TIMEOUT_SECONDS` | `10` | |
+| `WEATHER_TIMEOUT_SECONDS` | `10` | Per-request timeout |
+| `WEATHER_MAX_RETRIES` | `3` | Retries on timeouts, 429 and 5xx, with exponential backoff and jitter; `Retry-After` is honoured |
 
-The backend calls two endpoints: `GET /v1/search.json` (location search) and `GET /v1/forecast.json` (forecasts).
-
-### Gemini, optional
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `GEMINI_API_KEY` | *(blank)* | Key from [Google AI Studio](https://aistudio.google.com/apikey) |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | |
-| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | |
-| `GEMINI_TIMEOUT_SECONDS` | `20` | |
-
-Gemini only rewrites session explanations into friendlier sentences, using the facts the planner computed. If the key is blank or a call fails, the backend falls back to template explanations, so the app works without Gemini. `GET /api/health` reports which keys are configured.
+The backend calls `GET /v1/search.json`, `GET /v1/forecast.json` and `GET /v1/current.json`. If the provider is down and a cached forecast exists, plans use it and say so.
 
 ### App
 
@@ -39,7 +29,8 @@ Gemini only rewrites session explanations into friendlier sentences, using the f
 |---|---|---|
 | `DATABASE_URL` | SQLite at `backend/fieldday.db` | Any SQLAlchemy URL, for example Postgres |
 | `CORS_ORIGINS` | `http://localhost:8443,http://localhost:5173` | Frontend origins that may call the API |
-| `CANDIDATE_STEP_MINUTES` | `30` | Spacing between candidate start times |
+| `CANDIDATE_STEP_MINUTES` | `15` | Sliding-window stride between candidate start times |
+| `PLANNING_HORIZON_DAYS` | `7` | Days each plan covers. Days past the weather forecast (3 on the free WeatherAPI plan) get *provisional* runs: chosen by availability and daylight only, labelled “forecast not out yet”, and re-checked by “Check latest forecast”. |
 | `OPTIMIZER_TIME_LIMIT_SECONDS` | `5` | CP-SAT time budget |
 
 > Keys are only used server-side and are never sent to the browser. The `httpx` logger is set to WARNING because its INFO lines contain request URLs, and the WeatherAPI key is part of those URLs.
@@ -52,10 +43,21 @@ Use **Python 3.10–3.12**. OR-Tools doesn't publish builds for newer versions y
 python3 --version   # check first; if it's too new, use e.g. /opt/anaconda3/bin/python3 or `conda create -n fieldday python=3.12`
 python3 -m venv backend/.venv && source backend/.venv/bin/activate
 pip install -r backend/requirements.txt
-uvicorn backend.main:app --reload --port 8000     # run from the repo root (or: uvicorn app:app)
+python -m backend.dev                             # run from the repo root; PORT=8001 to change the port
 ```
 
-Interactive API docs are at http://localhost:8000/docs. The tables are created on startup.
+`backend.dev` reloads when backend code changes and ignores `backend/.venv`. Avoid plain `uvicorn backend.main:app --reload`: it watches the whole repo, including the venv, so it restarts over and over while pip installs packages. Without auto-reload, `uvicorn backend.main:app --port 8000` works too.
+
+Interactive API docs are at http://localhost:8000/docs. Tables are created on startup, and new columns are added to an existing database automatically (`db.ensure_schema`, additive only).
+
+## Tests
+
+```bash
+pip install pytest
+python -m pytest            # from the repo root; runs backend/tests, fully offline
+```
+
+The suite uses a throwaway SQLite database, a fake API key and synthetic forecast fixtures served through `httpx.MockTransport`; it never calls a real provider. The repo-root `forecast_test.py` is an interactive teammate script, not a test, and `pytest.ini` excludes it.
 
 **Auth (development placeholder):** send an `X-User-Id` header with any stable string; the user is created on first request. You can also send `X-User-Timezone`. Replace `deps.current_user` with real token verification before deploying.
 
@@ -92,11 +94,14 @@ The React app calls the backend through [src/api.ts](../src/api.ts). It uses `VI
 |---|---|---|
 | Weather client and cache | `services/weather.py` | Extracts only the fields the planner needs. Each fetch is stored in `forecast_snapshots`, which also serves as the cache |
 | Candidate generator | `services/candidates.py` | Builds windows inside availability and daylight, with a feature snapshot for each. Windows that break a limit are kept but marked `eligible=false`, with `violations` listing why |
-| Ranker | `services/ranker.py` | The baseline ranker uses weighted penalties. When a `model_versions` row is active, a LightGBM LambdaRank model is used instead |
-| Optimizer | `services/optimizer.py` | OR-Tools CP-SAT with these constraints: no overlap (plus the minimum gap), separate days, at most N sessions, locked sessions kept |
-| Explanations | `services/explain.py` | Templates, rewritten by Gemini when a key is set |
+| Interval algebra | `services/intervals.py` | Sorted merge, multi-cut subtraction, buffers |
+| Utility (Layer A ranking) | `services/utility.py` | Nonlinear deterministic utility with exact per-factor contributions |
+| Ranker | `services/ranker.py` | Utility by default. When a `model_versions` row is active, a LightGBM LambdaRank model is used instead |
+| Optimizer | `services/optimizer.py` | OR-Tools CP-SAT: buffers, recovery, daily limit, locked sessions, slack for unmet goals; greedy baseline; independent validator |
+| Explanations | `services/explain.py` | Deterministic, from utility contributions and the binding constraints |
+| Calendar export | `services/ics.py` | RFC 5545 `.ics` |
 | Orchestration, refresh diff | `services/planner.py` | |
-| Database (all 12 tables) | `models.py` | users, locations, preferences, availability_rules, availability_exceptions, goals, forecast_snapshots, plans, candidates, sessions, feedback, model_versions |
+| Database | `models.py` | users, locations, preferences, availability_rules, availability_exceptions, goals, forecast_snapshots, plans, candidates, sessions, optimization_runs, feedback, model_versions |
 
 ### Offline training
 
@@ -104,4 +109,43 @@ The React app calls the backend through [src/api.ts](../src/api.ts). It uses `VI
 python -m backend.training.train_ranker   # --min-groups 10 --k 3 --no-activate
 ```
 
+On macOS, LightGBM needs the OpenMP runtime: `brew install libomp`. Without it, importing LightGBM fails; the app keeps working on the utility ranker, but training can't run.
+
 Each plan becomes one ranking group. Labels come from explicit feedback ratings; for accepted plans, a selected session counts as 2 and an unpicked eligible window as 0. The script trains a LambdaRank model and compares its NDCG@k on held-out plans with the baseline's. It saves the model to `model_artifacts/` and records it in `model_versions`. The new model is activated only if it beats the baseline.
+
+## Google Calendar
+
+1. In Google Cloud console: enable the **Google Calendar API**; create an OAuth client of type **Web application**; add `http://localhost:8000/auth/google/callback` as an authorized redirect URI; while the consent screen is in *Testing*, add each user's Google account under *Test users*.
+2. Put `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` and `FRONTEND_URL` (where Vite runs, e.g. `http://localhost:8443`) in `backend/.env`. Optionally set `TOKEN_ENCRYPTION_KEY`.
+3. In the app: **You → Google Calendar → Connect**. The first permission is availability only (`calendar.events.freebusy`). **Allow** under "Add runs to your calendar" asks for `calendar.events.owned` as a separate step.
+
+Busy intervals (times only, never titles or attendees) are synced with `freeBusy`, merged, stored in UTC and subtracted from your availability before preparation/travel buffers are applied. Events are created only after you confirm, with deterministic IDs so retries can't duplicate them, and fieldday only updates or deletes events it created. Disconnecting revokes the Google token and deletes stored tokens and busy times. Manual availability and `.ics` export keep working without a connection.
+
+## Gemini assistant
+
+Optional. Set `GEMINI_API_KEY` (with credits or free-tier quota) and `GEMINI_MODEL`. The assistant:
+
+- answers through 14 function-calling tools that call the real services (forecast, preferences, availability, candidates, ranking, CP-SAT, explanations…); unimplemented capabilities (radar nowcasts, CVaR risk) answer "not available" instead of guessing;
+- never changes anything itself: `propose_schedule_change` stores a proposal; the backend picks the target window from the plan's own candidates and the change is applied (and re-validated) only by `POST /api/assistant/proposals/{id}/confirm`;
+- extracts preferences and feedback with structured output; every value must quote the user's words, and unsupported values are dropped;
+- rewrites explanations only if every number in its text appears in the underlying facts; otherwise the deterministic explanation is returned.
+
+Requests are rate-limited per user (`ASSISTANT_RATE_LIMIT_PER_MINUTE`), time out after `GEMINI_TIMEOUT_SECONDS`, and every model call is logged with token counts in `llm_usage` (`GET /api/assistant/usage`). If Gemini is off or failing, assistant endpoints return a clear 503 and the rest of the app is unaffected.
+
+## Radar, ensemble and personalization settings
+
+All optional with working defaults (see `.env.example`):
+- Radar: `RADAR_PROVIDER` (mrms | none), `MRMS_BASE_URL` (either `…/2D` or `…/data/` works),
+  `MRMS_PRODUCT`, `RADAR_HISTORY_MINUTES`, `NOWCAST_HORIZON_MINUTES`. MRMS covers the contiguous
+  US only; elsewhere the radar screen says so. First radar load downloads ~4 MB and takes ~10 s.
+- Ensemble: `ENSEMBLE_FORECAST_ENABLED`, `ENSEMBLE_MODEL=gfs025`, `CVAR_ALPHA`, `RISK_AVERSION`.
+- Learning: `RANKING_MODEL`, `BANDIT_EXPLORATION`, `BANDIT_SAFE_MARGIN`.
+- Replanning: `REPLAN_IMPROVEMENT_THRESHOLD`, `BACKGROUND_JOBS_ENABLED` (off by default).
+- Monitoring: `ADMIN_TOKEN` enables `GET /api/metrics`.
+
+Optional research extras: `pip install -r backend/requirements-research.txt` (pySTEPS needs
+`brew install libomp` on macOS, or install it from conda-forge).
+
+## NWS alerts
+
+Set `NWS_USER_AGENT` (e.g. `fieldday (you@example.com)`) to enable `api.weather.gov` active alerts for US locations. They are informational in this phase; they don't yet act as a scheduling constraint.

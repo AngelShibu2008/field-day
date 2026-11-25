@@ -26,18 +26,26 @@ class WeatherLimits(BaseModel):
     min_feelslike_c: float = 0
     max_feelslike_c: float = 32
     require_daylight: bool = True
+    max_gust_kph: float | None = Field(None, ge=0, description="None = no gust limit")
+    max_precip_mm: float | None = Field(
+        None, ge=0, description="Max expected precipitation over the session; None = no limit"
+    )
 
 
 class PreferredConditions(BaseModel):
-    """Soft preferences used by the baseline ranker."""
+    """Soft preferences used by the deterministic utility (services/utility.py)."""
 
     ideal_temp_min_c: float = 10
     ideal_temp_max_c: float = 20
+    # σ of the Gaussian comfort curve around the middle of the ideal range. None → derived as
+    # half the range width + 3 °C, so a 10–20 °C range has σ = 8 °C.
+    temp_tolerance_c: float | None = Field(None, gt=0)
     preferred_times: list[TimeOfDay] = []
     temp_weight: float = Field(1.0, ge=0)
     rain_weight: float = Field(1.0, ge=0)
     wind_weight: float = Field(0.5, ge=0)
     time_weight: float = Field(0.75, ge=0)
+    daylight_weight: float = Field(0.25, ge=0)
 
 
 class PreferencesIn(BaseModel):
@@ -129,7 +137,23 @@ class GoalIn(BaseModel):
     duration_minutes: int = Field(ge=5, le=600)
     sessions_per_week: int = Field(ge=1, le=21)
     separate_days: bool = True
-    min_gap_minutes: int = Field(0, ge=0)
+    min_gap_minutes: int = Field(0, ge=0, description="Minimum recovery between sessions")
+    prep_minutes: int = Field(0, ge=0, le=240, description="Getting ready, before travel")
+    travel_minutes: int = Field(0, ge=0, le=240, description="Travel each way")
+    max_sessions_per_day: int | None = Field(
+        None, ge=1, le=10, description="None → 1 when separate_days, otherwise unlimited"
+    )
+
+
+class GoalPatch(BaseModel):
+    activity: str | None = None
+    duration_minutes: int | None = Field(None, ge=5, le=600)
+    sessions_per_week: int | None = Field(None, ge=1, le=21)
+    separate_days: bool | None = None
+    min_gap_minutes: int | None = Field(None, ge=0)
+    prep_minutes: int | None = Field(None, ge=0, le=240)
+    travel_minutes: int | None = Field(None, ge=0, le=240)
+    max_sessions_per_day: int | None = Field(None, ge=1, le=10)
 
 
 class GoalOut(GoalIn):
@@ -140,15 +164,34 @@ class GoalOut(GoalIn):
 # ── Plans ──────────────────────────────────────────────────────────────────
 
 
+class CandidatesIn(BaseModel):
+    location_id: int
+    goal_id: int
+    limit: int = Field(50, ge=1, le=500)
+    include_ineligible: bool = False
+
+
 class GeneratePlanIn(BaseModel):
     location_id: int
     goal_id: int
     refresh_weather: bool = False
+    profile: Literal["balanced", "weather_first", "convenience_first", "reliability_first", "stability_first"] = "balanced"
+
+
+class ReplanIn(BaseModel):
+    expected_version: int | None = Field(None, description="The plan version the client saw; 409 if it changed")
+    idempotency_key: str | None = Field(None, max_length=64)
+    trigger: Literal["manual", "forecast", "radar", "calendar", "session", "preferences"] = "manual"
+    repair_locks: bool = Field(False, description="Explicitly allow unlocking the fewest locked runs if they conflict")
 
 
 class SessionUpdate(BaseModel):
     candidate_id: int | None = Field(None, description="Swap to another candidate in the plan")
     locked: bool | None = None
+
+
+class SessionCreate(BaseModel):
+    candidate_id: int = Field(description="Candidate window in this plan to add as a run")
 
 
 class FeedbackIn(BaseModel):

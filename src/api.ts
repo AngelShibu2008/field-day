@@ -51,6 +51,13 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (response.status === 204) return undefined as T;
   const data = await response.json().catch(() => null);
   if (!response.ok) {
+    if (response.status === 405) {
+      // The route exists but not for this method: the server is running older code.
+      throw new ApiError(
+        "The fieldday server is running an older version that can't do this yet. Restart the backend (python -m backend.dev) and try again.",
+        405,
+      );
+    }
     const detail = data?.detail;
     const message = typeof detail === "string"
       ? detail
@@ -152,7 +159,10 @@ export type Goal = {
   duration_minutes: number;
   sessions_per_week: number;
   separate_days: boolean;
-  min_gap_minutes: number;
+  min_gap_minutes: number; // recovery between sessions
+  prep_minutes: number; // getting ready, before travel
+  travel_minutes: number; // each way
+  max_sessions_per_day: number | null; // null → 1 with separate_days, else unlimited
   active: boolean;
 };
 
@@ -168,21 +178,62 @@ export type CandidateWeather = {
   wind_kph: number;
 };
 
+/** Deterministic utility breakdown (backend/services/utility.py). Contributions sum to `total`. */
+export type UtilityComponent = {
+  name: "temperature" | "precipitation" | "wind" | "daylight" | "time_of_day";
+  label: string;
+  score: number; // 0..1
+  weight: number;
+  contribution: number;
+  known: boolean; // false on tentative days (no forecast yet)
+};
+
+export type Utility = {
+  version: number;
+  total: number;
+  confidence: number; // 1, or < 1 for tentative days
+  components: UtilityComponent[];
+};
+
 export type Candidate = {
   id: number;
   start: string; // ISO with the location's offset
   end: string;
   eligible: boolean;
+  provisional: boolean; // day is past the weather forecast; weather values are placeholders
+  tentative: boolean; // same as provisional (spec name)
+  utility: Utility | null; // null on plans created before utility scoring
   violations: string[];
   score: number | null;
   rank: number | null;
   weather: CandidateWeather;
+  risk?: SessionRisk | null;
+  preference?: PreferenceDetail | null;
+};
+
+export type SessionRisk = {
+  p_feasible: number | null; // ensemble frequency, not a calibrated probability
+  feasibility_fraction?: number | null;
+  expected_utility?: number | null;
+  expected_precip_mm?: number;
+  coverage?: number;
+  members?: number;
+};
+
+export type PreferenceDetail = {
+  model: string;
+  mean: number;
+  sd: number;
+  sampled: number | null;
+  explored: boolean;
+  contributions: { name: string; label: string; value: number; weight: number; contribution: number }[];
 };
 
 export type PlanSession = Candidate & {
   id: number; // session id
   candidate_id: number;
   locked: boolean;
+  outcome?: string | null;
   explanation: string | null;
   alternatives: Candidate[];
 };
@@ -201,9 +252,18 @@ export type Plan = {
   version: number;
   parent_plan_id: number | null;
   location: { id: number; name: string; timezone: string };
-  goal: { id: number; activity: string; duration_minutes: number; sessions_per_week: number };
+  goal: {
+    id: number;
+    activity: string;
+    duration_minutes: number;
+    sessions_per_week: number;
+    separate_days: boolean;
+    min_gap_minutes: number;
+  };
   range: { start: string; end: string };
   ranker: { name: string; model_version_id: number | null };
+  profile?: string;
+  risk_available?: boolean;
   notes: string | null;
   changes: PlanChange[] | null;
   created_at: string;
@@ -211,7 +271,287 @@ export type Plan = {
   sessions: PlanSession[];
   stats: { candidates: number; eligible: number };
   forecast?: ForecastDay[];
+  candidates?: Candidate[]; // every window considered, with ?include_candidates=true
 };
+
+export type CalendarStatus = {
+  configured: boolean; // server has GOOGLE_CLIENT_ID / SECRET
+  connected: boolean;
+  status: "connected" | "reauth_required" | null;
+  can_read_availability: boolean;
+  can_write_events: boolean;
+  selected_calendars: string[];
+  last_sync_at: string | null;
+  last_error: string | null;
+  app_events: { event_id: string; session_id: number; plan_id: number; status: string }[];
+};
+
+export type Proposal = {
+  id: number;
+  kind: "move_session" | "add_session" | "remove_session" | "update_preferences" | "update_goal";
+  summary: string;
+  status: "pending" | "applied" | "rejected" | "expired" | "failed";
+  payload: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  requires_confirmation: boolean;
+};
+
+export type ChatMessage = { role: "user" | "model"; text: string };
+
+export type ChatReply = {
+  reply: string;
+  tool_calls: { tool: string; args: Record<string, unknown>; ok: boolean; error: string | null }[];
+  proposals: Proposal[];
+  model: string;
+};
+
+// ── Radar, nowcasts, alerts (Phase 2) ──────────────────────────────────────
+
+export type Bounds = [[number, number], [number, number]];
+export type RadarFrameMeta = {
+  kind: string;
+  observed: boolean;
+  valid_epoch: number;
+  valid_time: string;
+  lead_min: number | null;
+  image_url: string;
+  coverage: number;
+  max_mmh: number | null;
+  bounds: Bounds;
+};
+export type LegendStop = { min_mmh?: number; no_coverage?: boolean; color: string };
+export type Unavailable = { available: false; reason: string };
+export type RadarTimeline =
+  | Unavailable
+  | {
+      available: true;
+      attribution: string;
+      legend: LegendStop[];
+      observed: RadarFrameMeta[];
+      predicted: RadarFrameMeta[];
+      method: string;
+      predicted_note: string | null;
+      center: { lat: number; lon: number };
+    };
+export type RadarMotion =
+  | Unavailable
+  | {
+      available: true;
+      mean_speed_ms: number;
+      mean_direction_deg: number | null;
+      vectors: { lat: number; lon: number; u_ms: number; v_ms: number }[];
+      note: string;
+    };
+export type NowcastLead = {
+  lead_min: number;
+  valid_epoch: number;
+  mean_mmh: number | null;
+  neighbourhood_max_mmh?: number | null;
+  quantiles_mmh: number[] | null;
+  exceedance: number | null;
+  exceedance_kind: string;
+  coverage: number;
+};
+export type NowcastMethod = {
+  method: string;
+  arrival_min: number | null;
+  horizon_min: number;
+  step_min: number;
+  members: number;
+  series: NowcastLead[];
+  available?: false;
+  reason?: string;
+};
+export type PointNowcast =
+  | Unavailable
+  | {
+      available: true;
+      observation_epoch: number;
+      observed_point_mmh: number | null;
+      observed_coverage: number;
+      threshold_mmh: number;
+      data_age_minutes: number;
+      methods: Record<string, NowcastMethod>;
+      attribution: string;
+    };
+export type Alerts = {
+  available: boolean;
+  reason?: string;
+  note?: string;
+  alerts?: { event: string; severity: string; headline: string | null; onset?: string | null; ends?: string | null; expires?: string | null }[];
+};
+
+// ── Preferences (Phase 4) ──────────────────────────────────────────────────
+
+export type ComparisonWindow = {
+  start: string;
+  end: string;
+  tentative: boolean;
+  condition_text: string | null;
+  condition_icon: string | null;
+  temp_c: number | null;
+  feelslike_c: number | null;
+  chance_of_rain: number | null;
+  chance_of_snow: number | null;
+  wind_kph: number | null;
+};
+export type Comparison = {
+  id: number;
+  source: string;
+  choice: "a" | "b" | "skip" | null;
+  a: ComparisonWindow;
+  b: ComparisonWindow;
+  focus: string | null;
+  focus_label: string | null;
+  expected_information_gain: number | null;
+  predicted_p_a: number | null;
+};
+export type Calibration = {
+  done: boolean;
+  reason?: string;
+  comparison?: Comparison;
+  progress: { answered: number; skipped: number; max: number };
+};
+export type LearnedFeature = {
+  name: string;
+  label: string;
+  group: "weather" | "time";
+  prior_weight: number;
+  weight: number;
+  sd: number;
+  ci95: [number, number];
+  change: number;
+};
+export type Learned = {
+  activity: string;
+  model: string;
+  ranker_active: boolean;
+  ranker: string;
+  observations: { comparisons: number; rewards: number; total: number; needed: number };
+  calibration: { answered: number; skipped: number; max: number };
+  interactions: Record<string, number>;
+  impressions: number;
+  features: LearnedFeature[];
+  exploration: { scale: number; safe_margin: number };
+};
+
+// ── Risk, alternatives, explanations (Phase 3) ─────────────────────────────
+
+export type PlanRisk =
+  | (Unavailable & { method: "unavailable" })
+  | {
+      available: true;
+      method: string;
+      alpha: number;
+      members: number;
+      model: string;
+      attribution: string;
+      expected_shortfall: number;
+      var: number;
+      cvar: number;
+      p_goal_met: number;
+      expected_sessions_ok: number;
+      sessions_ok_distribution: { sessions: number; members: number; probability: number }[];
+      sessions: {
+        session_id: number;
+        when: string;
+        start: string;
+        tentative: boolean;
+        p_feasible: number | null;
+        coverage: number;
+        feelslike_c_q10_50_90?: number[] | null;
+        precip_mm_per_h_q10_50_90?: number[] | null;
+        p_wet?: number | null;
+      }[];
+      target: number;
+      scheduled: number;
+      retrieved_at?: string;
+    };
+export type RiskSummary = { available?: boolean; p_goal_met?: number | null; expected_shortfall?: number | null; cvar?: number | null; expected_sessions_ok?: number | null };
+export type Alternative = {
+  profile: string;
+  label: string;
+  description: string;
+  feasible: boolean;
+  scheduled: number;
+  shortfall: number;
+  total_utility: number;
+  changes: number;
+  risk: RiskSummary;
+  sessions: { candidate_id: number; when: string; start: string; end: string; tentative: boolean; kept: boolean }[];
+};
+export type Alternatives = { plan_id: number; current_profile: string; risk_available: boolean; alternatives: Alternative[]; note: string | null };
+export type WhatIf = {
+  candidate_id: number;
+  when: string;
+  feasible: boolean;
+  reason?: string;
+  objective_difference?: number | null;
+  goal?: { baseline_scheduled: number; with_this_time: number; target: number };
+  weather_risk?: { baseline: RiskSummary; with_this_time: RiskSummary };
+  required_changes?: { removed: { when: string }[]; added: { when: string }[] };
+};
+export type SolverRow = {
+  solver: string;
+  label: string;
+  available: boolean;
+  reason?: string;
+  status?: string;
+  scheduled?: number;
+  violations?: number;
+  utility?: number;
+  expected_utility?: number | null;
+  expected_feasible_sessions?: number | null;
+  cvar?: number | null;
+  p_goal_met?: number | null;
+  runtime_ms?: number;
+  lexicographic_optimal?: boolean | null;
+};
+export type PlanExplain = {
+  plan_id: number;
+  sessions: { session_id: number; when: string; rank: number | null; score: number | null; utility: Utility | null; explanation: string | null; locked: boolean; tentative: boolean }[];
+  higher_ranked_not_selected: { candidate_id: number; when: string; rank: number; score: number; reason: string }[];
+  ineligible_examples: { candidate_id: number; when: string; violations: string[] }[];
+  optimization: null | {
+    solver: string;
+    status: string;
+    objective: number | null;
+    best_bound: number | null;
+    runtime_ms: number;
+    selected: number;
+    target: number;
+    shortfall: number;
+    greedy_baseline: { objective: number | null; selected: number };
+    details: Record<string, unknown> & { stages?: { stage: string; status: string; runtime_ms: number }[]; lexicographic_optimal?: boolean | null; risk_model?: string };
+  };
+  notes: string | null;
+};
+export type ReplanResult = {
+  decision: "proposed" | "not_worth_it";
+  proposed_plan_id: number | null;
+  improvement: number | null;
+  threshold: number;
+  reason: string;
+  safety_violations: { session_id: number; when: string; violations: string[] }[];
+  conflicts: { session_id: number; when: string; violations: string[] }[];
+  comparison?: {
+    objective_difference: number;
+    expected_utility_difference: number;
+    cvar_difference: number | null;
+    weather_risk_difference: { p_goal_met: number; expected_feasible_sessions: number } | null;
+    modified_sessions: number;
+    reasons: string[];
+  };
+  plan?: Plan;
+};
+
+/** Fetch an authenticated image (radar overlay) and return an object URL. */
+async function authImage(path: string): Promise<string> {
+  const userId = getUserId();
+  const response = await fetch(`${API_URL}${path}`, { headers: userId ? { "X-User-Id": userId } : {} });
+  if (!response.ok) throw new ApiError(`Image unavailable (${response.status})`, response.status);
+  return URL.createObjectURL(await response.blob());
+}
 
 // ── Endpoints ──────────────────────────────────────────────────────────────
 
@@ -249,12 +589,71 @@ export const api = {
     request<Plan>("POST", "/api/plans/generate", { location_id, goal_id }),
   plans: (status?: Plan["status"]) =>
     request<Plan[]>("GET", `/api/plans${status ? `?status=${status}` : ""}`),
-  plan: (id: number) => request<Plan>("GET", `/api/plans/${id}`),
+  plan: (id: number, includeCandidates = false) =>
+    request<Plan>("GET", `/api/plans/${id}${includeCandidates ? "?include_candidates=true" : ""}`),
   acceptPlan: (id: number) => request<Plan>("POST", `/api/plans/${id}/accept`),
   refreshPlan: (id: number) => request<Plan>("POST", `/api/plans/${id}/refresh`),
   updateSession: (id: number, patch: { candidate_id?: number; locked?: boolean }) =>
     request<Plan>("PATCH", `/api/sessions/${id}`, patch),
+  addSession: (planId: number, candidate_id: number) =>
+    request<Plan>("POST", `/api/plans/${planId}/sessions`, { candidate_id }),
+  deleteSession: (id: number) => request<Plan>("DELETE", `/api/sessions/${id}`),
+  /** iCalendar text for a plan; the caller turns it into a download. */
+  exportIcs: async (planId: number) => {
+    const userId = getUserId();
+    let response: Response;
+    try {
+      response = await fetch(`${API_URL}/api/plans/${planId}/export.ics`, {
+        headers: userId ? { "X-User-Id": userId } : {},
+      });
+    } catch {
+      throw new ApiError(`Can't reach the fieldday server at ${API_URL}. Is the backend running?`, 0);
+    }
+    if (!response.ok) throw new ApiError(`Calendar export failed (${response.status})`, response.status);
+    return response.blob();
+  },
+
+  calendarStatus: () => request<CalendarStatus>("GET", "/api/calendar/status"),
+  calendarConnect: (write = false) =>
+    request<{ authorization_url: string }>("GET", `/api/calendar/connect?write=${write}`),
+  calendarSync: (days = 7) =>
+    request<{ busy_intervals: number; errors: string[] }>("POST", "/api/calendar/sync", { days }),
+  calendarDisconnect: () => request<void>("DELETE", "/api/calendar/connection"),
+  calendarAddEvent: (session_id: number) =>
+    request<{ event_id: string; created: boolean }>("POST", "/api/calendar/events", { session_id, confirm: true }),
+
+  assistantStatus: () => request<{ available: boolean; model: string | null }>("GET", "/api/assistant/status"),
+  assistantChat: (messages: ChatMessage[]) => request<ChatReply>("POST", "/api/assistant/chat", { messages }),
+  confirmProposal: (id: number) => request<Proposal>("POST", `/api/assistant/proposals/${id}/confirm`),
+  rejectProposal: (id: number) => request<Proposal>("POST", `/api/assistant/proposals/${id}/reject`),
 
   feedback: (candidate_id: number, rating: number, reason?: string) =>
     request<{ id: number }>("POST", "/api/feedback", { candidate_id, rating, reason }),
+  completion: (session_id: number, completed: boolean, reason?: "weather" | "calendar" | "other") =>
+    request<{ kind: string; reward: number | null }>("POST", "/api/feedback/completion", { session_id, completed, reason }),
+
+  radarTimeline: (locationId: number, method = "optical_flow") =>
+    request<RadarTimeline>("GET", `/api/radar/${locationId}/timeline?method=${method}`),
+  radarMotion: (locationId: number) => request<RadarMotion>("GET", `/api/radar/${locationId}/motion`),
+  radarImage: authImage,
+  nowcast: (locationId: number) => request<PointNowcast>("GET", `/api/nowcast/${locationId}`),
+  nowcastEnsemble: (locationId: number) => request<PointNowcast>("GET", `/api/nowcast/${locationId}/ensemble`),
+  alerts: (locationId: number) => request<Alerts>("GET", `/api/alerts/${locationId}`),
+
+  calibration: (locationId: number, goalId: number) =>
+    request<Calibration>("GET", `/api/preferences/calibration?location_id=${locationId}&goal_id=${goalId}`),
+  answerComparison: (comparison_id: number, choice: "a" | "b" | "skip") =>
+    request<{ comparison: Comparison; learned: Learned }>("POST", "/api/preferences/comparison", { comparison_id, choice }),
+  learned: (activity = "run", locationId?: number) =>
+    request<Learned>("GET", `/api/preferences/learned?activity=${activity}${locationId ? `&location_id=${locationId}` : ""}`),
+  resetLearned: (activity = "run") => request<{ reset: boolean }>("DELETE", `/api/preferences/learned?activity=${activity}&confirm=true`),
+
+  planRisk: (id: number) => request<PlanRisk>("GET", `/api/plans/${id}/risk`),
+  planAlternatives: (id: number) => request<Alternatives>("GET", `/api/plans/${id}/alternatives`),
+  adoptAlternative: (id: number, profile: string) => request<Plan>("POST", `/api/plans/${id}/alternatives/${profile}`),
+  whatIf: (id: number, candidateId: number) => request<WhatIf>("GET", `/api/plans/${id}/what-if?candidate_id=${candidateId}`),
+  planSolvers: (id: number) => request<{ solvers: SolverRow[]; label: string }>("GET", `/api/plans/${id}/solvers`),
+  planExplain: (id: number) => request<PlanExplain>("GET", `/api/plans/${id}/explain`),
+  replan: (id: number, expected_version: number) =>
+    request<ReplanResult>("POST", `/api/plans/${id}/replan`, { expected_version, trigger: "manual" }),
 };
