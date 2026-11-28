@@ -7,10 +7,10 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .config import get_settings
-from .db import init_db
-from .routes import plans, setup
-from .services.weather import WeatherError
+from config import get_settings
+from db import init_db
+from routes import plans, setup
+from services.weather import WeatherError
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)  # its INFO lines include the API key in the URL
