@@ -7,10 +7,10 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
-from ..deps import DB, CurrentUser, owned
-from ..models import Candidate, Feedback, Goal, Location, Plan, PlannedSession
-from ..schemas import FeedbackIn, GeneratePlanIn, SessionUpdate
-from ..services import planner
+from deps import DB, CurrentUser, owned
+from models import Candidate, Feedback, Goal, Location, Plan, PlannedSession
+from schemas import FeedbackIn, GeneratePlanIn, SessionUpdate
+from services import planner
 
 router = APIRouter(prefix="/api")
 
