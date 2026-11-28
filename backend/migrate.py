@@ -15,8 +15,10 @@ HERE = Path(__file__).resolve().parent
 def config(url: str | None = None) -> Config:
     cfg = Config(str(HERE / "migrations" / "alembic.ini"))
     cfg.set_main_option("script_location", str(HERE / "migrations"))
-    if url:
-        cfg.set_main_option("sqlalchemy.url", url)
+    from backend.db import normalize_url
+    from backend.config import get_settings
+
+    cfg.set_main_option("sqlalchemy.url", normalize_url(url or get_settings().database_url).replace("%", "%%"))
     return cfg
 
 

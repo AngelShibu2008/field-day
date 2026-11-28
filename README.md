@@ -38,6 +38,11 @@ python -m backend.evaluation.preference_sim --profiles --seeds 5
 python -m backend.evaluation.radar_eval --lat 47.61 --lon -122.33 --start 2026-11-24T17:00 --hours 3  # REAL archive
 ```
 
+## Deploy
+
+Railway (API + web + Postgres): see [DEPLOY_RAILWAY.md](DEPLOY_RAILWAY.md). The same Dockerfiles
+(`backend/Dockerfile`, `Dockerfile.frontend`) work on any container host.
+
 ## Documentation
 
 | File | Contents |

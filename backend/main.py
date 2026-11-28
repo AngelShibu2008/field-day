@@ -24,6 +24,9 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    problems = settings.production_problems()
+    if problems:
+        raise RuntimeError("Refusing to start in production: " + "; ".join(problems))
     init_db()
     settings.model_dir.mkdir(parents=True, exist_ok=True)
     stop = threading.Event()

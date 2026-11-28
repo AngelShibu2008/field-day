@@ -12,7 +12,8 @@ import pytest
 
 _TMP = tempfile.mkdtemp(prefix="fieldday-tests-")
 FAKE_KEY = "test-key-DO-NOT-LEAK-7f3a9c"
-os.environ["DATABASE_URL"] = f"sqlite:///{_TMP}/test.db"
+# TEST_DATABASE_URL runs the suite against another database (e.g. PostgreSQL, as on Railway).
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{_TMP}/test.db"
 os.environ["WEATHERAPI_KEY"] = FAKE_KEY
 os.environ["WEATHER_CACHE_TTL_SECONDS"] = "3600"
 os.environ["PLANNING_HORIZON_DAYS"] = "7"

@@ -1,0 +1,23 @@
+# Static hosting for the Vite build on Railway's $PORT.
+{
+	admin off
+	auto_https off
+}
+
+:{$PORT:8080} {
+	root * /srv
+	encode zstd gzip
+
+	# Hashed build assets can be cached for a long time; index.html never.
+	@assets path /assets/*.js /assets/*.css
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+	header /index.html Cache-Control "no-cache"
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	# Single-page app: unknown paths (e.g. /?calendar=connected redirects) serve index.html.
+	try_files {path} /index.html
+	file_server
+}

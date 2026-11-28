@@ -51,9 +51,9 @@ def sync_now(db: Session, user: User, days: int | None = None, calendars: list[s
         result = {"mode": "events", **gc.import_events(db, user, days)}
         changed = bool(result["added"] or result["updated"] or result["removed"])
     else:
-        before = set(gc.busy_intervals(db, user.id, 0, 2**31))
+        before = set(gc.busy_intervals(db, user.id, 0, 2**31 - 1))
         result = {"mode": "freebusy", **gc.sync_busy(db, user, days or 7, None)}
-        changed = set(gc.busy_intervals(db, user.id, 0, 2**31)) != before
+        changed = set(gc.busy_intervals(db, user.id, 0, 2**31 - 1)) != before
     result["changed"] = changed
     result["conflicts"] = conflicts(db, user)
     result["replans"] = []

@@ -7,9 +7,23 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from .config import get_settings
 
 _settings = get_settings()
-_connect_args = {"check_same_thread": False} if _settings.database_url.startswith("sqlite") else {}
 
-engine = create_engine(_settings.database_url, connect_args=_connect_args)
+
+def normalize_url(url: str) -> str:
+    """Railway/Heroku-style `postgres://` or `postgresql://` → SQLAlchemy + psycopg 3 driver."""
+    url = url.strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
+
+DATABASE_URL = normalize_url(_settings.database_url)
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
+_connect_args = {"check_same_thread": False} if IS_SQLITE else {}
+
+engine = create_engine(DATABASE_URL, connect_args=_connect_args, pool_pre_ping=not IS_SQLITE)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
@@ -52,7 +66,10 @@ def ensure_schema(bind=None) -> list[str]:
                 arg = column.server_default.arg
                 text_arg = arg if isinstance(arg, str) else str(getattr(arg, "text", arg))
                 is_number = text_arg.replace(".", "", 1).lstrip("-").isdigit()
-                quoted = text_arg if is_number or text_arg.startswith("'") or not isinstance(arg, str) else "'" + text_arg.replace("'", "''") + "'"
+                # PostgreSQL won't cast an integer literal to BOOLEAN; a quoted literal works for
+                # every column type there. SQLite keeps bare numbers.
+                bare = is_number and bind.dialect.name == "sqlite"
+                quoted = text_arg if bare or text_arg.startswith("'") or not isinstance(arg, str) else "'" + text_arg.replace("'", "''") + "'"
                 ddl += f" DEFAULT {quoted}"
             statements.append(ddl)
     if statements:

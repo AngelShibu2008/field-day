@@ -1,0 +1,21 @@
+# fieldday web app — Vite build served by Caddy (static files + SPA fallback).
+# Build context: the REPOSITORY ROOT.
+#   Railway: set RAILWAY_DOCKERFILE_PATH=Dockerfile.frontend and VITE_API_URL (used at BUILD time)
+#   Local:   docker build -f Dockerfile.frontend --build-arg VITE_API_URL=https://api.example.com -t fieldday-web .
+FROM node:22-alpine AS build
+WORKDIR /app
+RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY . .
+# Railway passes service variables to the build only when declared as ARG.
+ARG VITE_API_URL
+RUN test -n "$VITE_API_URL" || (echo "VITE_API_URL must be set to the API's public URL (https://...)" && exit 1)
+ENV VITE_API_URL=$VITE_API_URL
+RUN pnpm build
+
+FROM caddy:2-alpine
+COPY --from=build /app/dist /srv
+COPY deploy/Caddyfile /etc/caddy/Caddyfile
+ENV PORT=8080
+EXPOSE 8080

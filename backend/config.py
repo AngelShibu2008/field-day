@@ -107,6 +107,8 @@ class Settings(BaseSettings):
     # Authentication. "dev": the X-User-Id header identifies the user (local development only).
     # "token": email + password accounts; requests need `Authorization: Bearer <token>`.
     auth_mode: str = "dev"
+    environment: str = "development"  # "production" enables the startup safety checks (also on Railway)
+    allow_insecure_dev_auth: bool = False  # escape hatch for private demos only
     secret_key: str = ""  # signs session tokens; empty → a generated dev key in backend/.session_key
     session_ttl_hours: int = Field(720, ge=1, le=8760)
 
@@ -135,7 +137,31 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        origins = [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+        front = self.frontend_url.strip().rstrip("/")
+        if front and front not in origins:
+            origins.append(front)  # the deployed frontend is always allowed
+        return origins
+
+    @property
+    def is_production(self) -> bool:
+        """ENVIRONMENT=production, or running on Railway (it sets RAILWAY_ENVIRONMENT_NAME)."""
+        import os
+
+        return self.environment.lower() == "production" or bool(os.environ.get("RAILWAY_ENVIRONMENT_NAME"))
+
+    def production_problems(self) -> list[str]:
+        """Settings that are unsafe on a public server. The app refuses to start with any of them."""
+        if not self.is_production or self.allow_insecure_dev_auth:
+            return []
+        problems = []
+        if self.auth_mode != "token":
+            problems.append("AUTH_MODE must be 'token' (the dev X-User-Id header lets anyone act as any user)")
+        if len(self.secret_key.strip()) < 32:
+            problems.append("SECRET_KEY must be set to a random string of at least 32 characters")
+        if not self.token_encryption_key.strip():
+            problems.append("TOKEN_ENCRYPTION_KEY must be set (a generated key file would be lost on redeploy)")
+        return problems
 
 
 @lru_cache
