@@ -1185,6 +1185,19 @@
   display: flex;
   flex-direction: column;
 }
+.forecast-source {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.forecast-source a {
+  color: var(--berry);
+}
+.forecast-source.warn {
+  color: var(--berry);
+}
 .forecast-list > h2 {
   padding-bottom: 10px;
   font-family: "DM Sans:SemiBold";

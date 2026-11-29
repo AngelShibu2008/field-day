@@ -148,6 +148,11 @@ export type Forecast = {
   retrieved_at: string;
   location: { name: string; region: string; country: string; tz_id: string };
   days: ForecastDay[];
+  provider?: "open-meteo" | "weatherapi";
+  attribution?: string | null;
+  fallback_reason?: string | null;
+  missing_hours?: number;
+  stale?: boolean;
 };
 
 export type WeatherLimits = {

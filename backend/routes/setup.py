@@ -60,8 +60,7 @@ def search_locations(user: CurrentUser, q: str = Query(min_length=2, max_length=
 @router.post("/locations", response_model=LocationOut, status_code=201)
 def create_location(body: LocationCreate, user: CurrentUser, db: DB):
     query = f"id:{body.weatherapi_id}" if body.weatherapi_id is not None else body.query.strip()
-    forecast = weather.fetch_forecast(query)  # also gives us the timezone
-    loc = forecast["location"]
+    loc = weather.fetch_location(query)  # WeatherAPI: name, coordinates, timezone
     location = Location(
         user_id=user.id,
         name=loc["name"],
@@ -75,7 +74,7 @@ def create_location(body: LocationCreate, user: CurrentUser, db: DB):
     )
     db.add(location)
     db.flush()
-    weather.store_snapshot(db, location, forecast)  # warm the cache
+    weather.store_snapshot(db, location, weather.fetch_location_forecast(location))  # warm the cache
     db.commit()
     return location
 
@@ -111,6 +110,9 @@ def location_weather(location_id: int, user: CurrentUser, db: DB, refresh: bool 
             "retrieved_at": snapshot.retrieved_at,
             "issued_at": snapshot.values.get("issued_at"),
             "stale": bool(snapshot.values.get("stale")),
+            "provider": snapshot.values.get("provider"),
+            "attribution": snapshot.values.get("attribution"),
+            "fallback_reason": snapshot.values.get("fallback_reason"),
             "days": snapshot.values["days"],
         },
     }

@@ -21,7 +21,7 @@ python -m pytest backend/tests/test_optimizer.py -v
 | Greedy vs CP-SAT | same 25 instances | greedy objective ≤ CP-SAT objective on 25/25; a constructed instance shows greedy scheduling 1 session where CP-SAT schedules 2 |
 | Interval subtraction vs set difference | synthetic: 300 seeded random cases | identical on 300/300 |
 | DST handling (America/Los_Angeles) | synthetic fixture days 2026-03-08 and 2026-11-01 | missing wall times skipped; fall-back hour resolved to the first occurrence; durations exact |
-| Solver runtime on a real week | real: Seattle, 3-day forecast + 4 tentative days; two plans with 202 and 214 candidates | OPTIMAL in 46 ms and 99 ms (one run each) |
+| Solver runtime on a real week | real: Seattle, 3-day forecast + 4 tentative days; two plans with 202 and 214 candidates | OPTIMAL in 46 ms and 99 ms (one run each; measured before the 7-day Open-Meteo forecast) |
 
 ## Assistant and calendar integration (2026-11-24)
 

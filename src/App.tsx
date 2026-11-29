@@ -233,8 +233,10 @@ function TrashIcon() {
 }
 
 function WeatherIcon({ src, size = 24, alt = "" }: { src: string | null; size?: number; alt?: string }) {
-  if (!src) return <Icon src="0fe59.svg" size={size} alt={alt} />;
-  return <img className="icon" src={src} width={size} height={size} alt={alt} />;
+  const [failed, setFailed] = useState<string | null>(null);
+  // Missing or unloadable condition icon (e.g. the icon CDN is blocked): the app's own cloud.
+  if (!src || failed === src) return <Icon src="0fe59.svg" size={size} alt={alt} />;
+  return <img className="icon" src={src} width={size} height={size} alt={alt} onError={() => setFailed(src)} />;
 }
 
 function Brand() {
@@ -944,7 +946,21 @@ function Weather({
           <section className="forecast-list">
             <h2>{forecast.days.length}-day forecast</h2>
             {forecast.days.map((day) => {
-              const midday = day.hours[13] ?? day.hours[0];
+              if (day.hours.length === 0) {
+                return (
+                  <article key={day.date}>
+                    <div>
+                      <strong>{dayLabel(day.date, today)}</strong>
+                      <span>No forecast data for this day</span>
+                    </div>
+                  </article>
+                );
+              }
+              // Early afternoon by wall clock (index 13 is off on DST days or with missing hours).
+              const midday =
+                day.hours.find((h) => h.time.endsWith(" 13:00")) ??
+                day.hours.find((h) => h.time.endsWith(" 12:00")) ??
+                day.hours[Math.floor(day.hours.length / 2)];
               const temps = day.hours.map((h) => h.temp_c);
               const rain = Math.max(...day.hours.map((h) => h.chance_of_rain));
               return (
@@ -961,6 +977,18 @@ function Weather({
                 </article>
               );
             })}
+            {forecast.fallback_reason && <p className="forecast-source warn">{forecast.fallback_reason}. Later days are tentative.</p>}
+            {forecast.stale && <p className="forecast-source warn">Couldn’t reach the weather service; showing the last saved forecast.</p>}
+            <p className="forecast-source">
+              {forecast.provider === "open-meteo" ? (
+                <>
+                  Forecast data by <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo.com</a> (CC BY 4.0)
+                  {forecast.missing_hours ? ` · ${forecast.missing_hours} hour(s) unavailable and left out` : ""}
+                </>
+              ) : (
+                <>Forecast data by WeatherAPI.com</>
+              )}
+            </p>
           </section>
         )}
         <section className="weather-plan-note">
@@ -1232,7 +1260,7 @@ function PlanScreen({
           </PrimaryButton>
           <small>
             {location
-              ? `Uses the ${forecast?.days.length ?? 3}-day forecast. You approve every change.`
+              ? `Uses the ${forecast ? `${forecast.days.length}-day ` : ""}forecast. You approve every change.`
               : "Choose a location on the You tab first."}
           </small>
         </div>

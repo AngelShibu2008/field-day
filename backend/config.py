@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -24,7 +25,12 @@ class Settings(BaseSettings):
     # Weather: WeatherAPI.com
     weatherapi_key: str = ""
     weatherapi_base_url: str = "https://api.weatherapi.com/v1"
-    weather_forecast_days: int = Field(3, ge=1, le=14)
+    # Forecast provider: "open-meteo" (7-day hourly, free, no key) with WeatherAPI as fallback,
+    # or "weatherapi" only. WeatherAPI always serves location search and current conditions.
+    forecast_provider: Literal["open-meteo", "weatherapi"] = "open-meteo"
+    open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
+    weather_forecast_days: int = Field(7, ge=1, le=15)  # days requested from the primary provider
+    weatherapi_forecast_days: int = Field(3, ge=1, le=14)  # free plan: 3
     weather_cache_ttl_seconds: int = Field(3600, ge=0)
     weather_timeout_seconds: float = 10.0
     weather_max_retries: int = Field(3, ge=0, le=8)  # retries on timeouts, 429 and 5xx

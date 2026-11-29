@@ -17,6 +17,10 @@ os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///
 os.environ["WEATHERAPI_KEY"] = FAKE_KEY
 os.environ["WEATHER_CACHE_TTL_SECONDS"] = "3600"
 os.environ["PLANNING_HORIZON_DAYS"] = "7"
+# Existing tests use the WeatherAPI fixture; Open-Meteo tests switch FORECAST_PROVIDER themselves.
+os.environ["FORECAST_PROVIDER"] = "weatherapi"
+os.environ["WEATHER_FORECAST_DAYS"] = "7"
+os.environ["WEATHERAPI_FORECAST_DAYS"] = "3"
 os.environ["CANDIDATE_STEP_MINUTES"] = "15"
 # Real values in backend/.env must never reach tests: env vars take precedence over the file.
 os.environ["GEMINI_API_KEY"] = ""
@@ -65,6 +69,32 @@ def _reset_assistant():
     yield
     llm.set_provider(None)
     google_calendar.set_transport(None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_open_meteo():
+    """The Open-Meteo Forecast API is never contacted in tests (FixtureOpenMeteo stands in)."""
+    import httpx
+
+    weather.set_open_meteo(weather.OpenMeteoClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(404, json={"error": True, "reason": "fixture: no network"})),
+        max_retries=0, min_interval=0.0))
+    yield
+    weather.set_open_meteo(None)
+
+
+@pytest.fixture
+def open_meteo(monkeypatch):
+    """Open-Meteo as the primary forecast provider, served by FixtureOpenMeteo."""
+    from backend.config import get_settings
+
+    from .fixtures import FixtureOpenMeteo
+
+    server = FixtureOpenMeteo()
+    monkeypatch.setattr(get_settings(), "forecast_provider", "open-meteo")
+    weather.set_open_meteo(server.client())
+    yield server
+    weather.set_open_meteo(None)
 
 
 @pytest.fixture(autouse=True)

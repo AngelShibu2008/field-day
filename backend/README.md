@@ -10,12 +10,31 @@ The backend reads its settings from `backend/.env`. That file is git-ignored. `b
 cp backend/.env.example backend/.env   # then fill in the keys
 ```
 
-### Weather (WeatherAPI.com), required
+### Weather
+
+The 7-day hourly forecast comes from the [Open-Meteo Forecast API](https://open-meteo.com/en/docs)
+(free, no key; data CC BY 4.0, credited on the Weather screen). WeatherAPI.com is still required: it
+handles location search and current conditions, and it serves the forecast when Open-Meteo is
+unreachable. Its free plan returns 3 days, and the planner marks later days *tentative* instead of
+inventing weather for them.
+
+How Open-Meteo values are mapped onto the app's hourly format:
+- **Preceding-hour values:** precipitation, snowfall, precipitation probability, gusts and UV
+  describe the hour *before* their timestamp. They're shifted so each hour is labelled by its
+  start, which means one extra day is requested so that 23:00 on day 7 is complete.
+- **Units:** units are checked, and the response is rejected if any are wrong. Visibility is
+  converted from metres to km.
+- **Snow chance:** this is the precipitation probability when that hour is forecast as snow.
+- **Missing values:** hours with missing required values are left out (`missing_hours`), and a
+  window that touches a gap is never a candidate.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `WEATHERAPI_KEY` | — | API key from your [weatherapi.com](https://www.weatherapi.com/) dashboard |
-| `WEATHER_FORECAST_DAYS` | `3` | Days of hourly forecast to plan over (the free plan allows up to 3) |
+| `FORECAST_PROVIDER` | `open-meteo` | `open-meteo` (7 days, WeatherAPI fallback) or `weatherapi` only |
+| `WEATHER_FORECAST_DAYS` | `7` | Days of hourly forecast requested from Open-Meteo (up to 15) |
+| `WEATHERAPI_FORECAST_DAYS` | `3` | Days requested from WeatherAPI when it's the provider or the fallback |
+| `OPEN_METEO_FORECAST_URL` | `https://api.open-meteo.com/v1/forecast` | |
 | `WEATHER_CACHE_TTL_SECONDS` | `3600` | How long a stored forecast snapshot is reused before a new fetch |
 | `WEATHERAPI_BASE_URL` | `https://api.weatherapi.com/v1` | |
 | `WEATHER_TIMEOUT_SECONDS` | `10` | Per-request timeout |

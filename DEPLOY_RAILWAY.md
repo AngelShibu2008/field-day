@@ -39,6 +39,7 @@ For **api** and **web**, open **Settings → Networking → Generate Domain**. Y
 | `TOKEN_ENCRYPTION_KEY` | a Fernet key (see below) |
 | `FRONTEND_URL` | `https://${{web.RAILWAY_PUBLIC_DOMAIN}}` |
 | `WEATHERAPI_KEY` | your WeatherAPI key |
+| `WEATHER_FORECAST_DAYS` | optional, default `7` (Open-Meteo, no key needed) |
 | `GEMINI_API_KEY` | optional |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | optional (Google Calendar) |
 | `GOOGLE_REDIRECT_URI` | `https://${{api.RAILWAY_PUBLIC_DOMAIN}}/auth/google/callback` |

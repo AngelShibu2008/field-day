@@ -182,8 +182,15 @@ def evaluate_window(
     Every forecast hour that overlaps [start, end) counts, so a short shower in the last
     15 minutes still trips the rain limit. None if the forecast doesn't cover the window.
     """
-    hours = [h for h in day["hours"] if h["time_epoch"] < end_epoch and h["time_epoch"] + 3600 > start_epoch]
+    hours = sorted((h for h in day["hours"] if h["time_epoch"] < end_epoch and h["time_epoch"] + 3600 > start_epoch),
+                   key=lambda h: h["time_epoch"])
     if not hours:
+        return None
+    # The whole window must be covered by consecutive forecast hours: a missing hour is a gap,
+    # not good weather.
+    if hours[0]["time_epoch"] > start_epoch or hours[-1]["time_epoch"] + 3600 < end_epoch or any(
+        b["time_epoch"] - a["time_epoch"] != 3600 for a, b in zip(hours, hours[1:])
+    ):
         return None
 
     provisional = bool(day.get("provisional"))
@@ -296,7 +303,7 @@ def evaluate_window(
 def planning_days(forecast: dict[str, Any], horizon_days: int, today: date) -> list[dict[str, Any]]:
     """Forecast days, then *tentative* days up to `horizon_days` from today.
 
-    The free WeatherAPI plan returns 3 days, which is too short for a weekly goal. Tentative
+    Open-Meteo covers the 7-day horizon; the WeatherAPI fallback (free plan) returns 3 days. Tentative
     days get placeholder hours (typical values for that hour from the forecast, used only to
     keep feature vectors well-formed) and the last known sunrise/sunset. They are flagged
     `provisional` and never checked against weather limits.
