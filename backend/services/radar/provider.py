@@ -87,7 +87,7 @@ class MRMSProvider:
     def _client(self) -> httpx.Client:
         s = get_settings()
         return httpx.Client(timeout=s.radar_timeout_seconds, transport=self.transport, follow_redirects=True,
-                            headers={"User-Agent": "fieldday-radar/0.1 (weather-aware exercise planner)"})
+                            headers={"User-Agent": "sunpocket-radar/0.1 (weather-aware exercise planner)"})
 
     def list_files(self) -> list[tuple[int, str]]:
         s = get_settings()

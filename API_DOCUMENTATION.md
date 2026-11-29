@@ -13,9 +13,12 @@ development), the `X-User-Id` header (the user is created on first use). Errors 
 | | Method & path | Notes |
 |---|---|---|
 | ✅ | `GET /api/auth/mode` | `dev` or `token` |
-| ✅ | `POST /api/auth/register` `{email, password ≥ 8, timezone?}` | 201 `{token, user}`; 409 if the email has an account |
-| ✅ | `POST /api/auth/login` `{email, password}` | `{token}`; 401 wrong credentials; 429 after 5 failures in 5 min |
+| ✅ | `POST /api/auth/register` `{email, password (≥ 8 chars incl. a number), name?, timezone?}` | 201 `{token, user}` (`user.display_name` = name); 409 if the email has an account; 422 weak password |
+| ✅ | `POST /api/auth/login` `{email, password}` | `{token, user}`; 401 wrong credentials; 429 after 5 failures in 5 min |
 | ✅ | `POST /api/auth/logout-all` | invalidates every token of the user |
+| ✅ | `GET /api/me`, `PATCH /api/me` `{display_name?, email?, timezone?}` | the signed-in profile |
+
+Every other endpoint acts only on the signed-in user's data (`Authorization: Bearer <token>`); another user's ids return 404.
 
 ## Weather and locations
 

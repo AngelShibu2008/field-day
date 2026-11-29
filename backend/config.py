@@ -9,6 +9,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_DIR = Path(__file__).resolve().parent
 
 
+def _default_sqlite():
+    """backend/sunpocket.db, or the pre-rename backend/fieldday.db if that's where local data is."""
+    legacy = BACKEND_DIR / "fieldday.db"
+    current = BACKEND_DIR / "sunpocket.db"
+    return legacy if legacy.exists() and not current.exists() else current
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env", env_file_encoding="utf-8", extra="ignore"
@@ -44,7 +51,7 @@ class Settings(BaseSettings):
     nws_user_agent: str = ""
 
     # App
-    database_url: str = f"sqlite:///{BACKEND_DIR / 'fieldday.db'}"
+    database_url: str = f"sqlite:///{_default_sqlite()}"
     cors_origins: str = "http://localhost:8443,http://localhost:5173"
     cors_origin_regex: str = r"https?://(localhost|127\.0\.0\.1)(:\d+)?"  # any local dev port
     candidate_step_minutes: int = Field(  # sliding-window stride

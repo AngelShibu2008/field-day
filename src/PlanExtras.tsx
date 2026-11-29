@@ -263,7 +263,7 @@ export function CalendarImportPanel({
           {result.replans.some((r) => r.decision === "proposed") && " · a new plan is ready to review on Today"}
         </p>
       )}
-      <small>Read-only: fieldday never changes your Google events. Titles stay on this server and are never sent to the assistant.</small>
+      <small>Read-only: Sunpocket never changes your Google events. Titles stay on this server and are never sent to the assistant.</small>
     </section>
   );
 }
@@ -387,8 +387,8 @@ export function PrivacySettings({
     <section className="settings-section privacy-section" aria-label="Privacy">
       <h2>Privacy</h2>
       <ul className="privacy-facts">
-        <li>Imported calendar titles stay on the fieldday server; the assistant only ever sees free/busy times.</li>
-        <li>The assistant (Gemini) writes text only. Weather, rankings and schedules come from fieldday's own models.</li>
+        <li>Imported calendar titles stay on the Sunpocket server; the assistant only ever sees free/busy times.</li>
+        <li>The assistant (Gemini) writes text only. Weather, rankings and schedules come from Sunpocket's own models.</li>
         <li>Learning uses only feedback you give; a skipped question or missing feedback never counts against a time.</li>
       </ul>
       {calendarConnected &&
@@ -408,7 +408,7 @@ export function PrivacySettings({
       {goals.map((g) =>
         confirm === `learn-${g.activity}` ? (
           <div key={g.id} className="delete-confirm" role="group">
-            <span>Forget what fieldday learned about your {activityName(g, catalog).toLowerCase()} preferences?</span>
+            <span>Forget what Sunpocket learned about your {activityName(g, catalog).toLowerCase()} preferences?</span>
             <button className="danger" onClick={() => act(g.activity, () => api.resetLearned(g.activity), "Learned preferences cleared.")}>
               Forget
             </button>

@@ -176,7 +176,7 @@ def test_mrms_provider_lists_downloads_once_and_decodes(api, user_headers, tmp_p
     hits = {"list": 0, "files": 0}
 
     def handler(req: httpx.Request):
-        assert "fieldday" in req.headers["user-agent"]
+        assert "sunpocket" in req.headers["user-agent"]
         if req.url.path.endswith("/PrecipRate/"):
             hits["list"] += 1
             return httpx.Response(200, text="".join(f'<a href="{n}">{n}</a>' for n in names))

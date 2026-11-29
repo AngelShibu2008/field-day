@@ -11,7 +11,7 @@ from backend.models import User
 from backend.services import auth
 
 
-def creds(email=None, password="correct horse battery"):
+def creds(email=None, password="correct horse battery 9"):
     return {"email": email or f"u{uuid.uuid4().hex[:8]}@example.com", "password": password}
 
 
@@ -78,3 +78,28 @@ def test_token_encryption_key_rotation(monkeypatch):
     crypto._fernet.cache_clear()
     assert crypto.decrypt(rotated) == "refresh-token"
     crypto._fernet.cache_clear()
+
+
+def test_signup_name_password_rule_and_profile(api):
+    body = {**creds(), "name": "  Ada Lovelace "}
+    assert api.post("/api/auth/register", json={**body, "password": "no-digits-here"}).status_code == 422
+    r = api.post("/api/auth/register", json=body)
+    assert r.status_code == 201 and r.json()["user"]["display_name"] == "Ada Lovelace"
+    h = {"Authorization": f"Bearer {r.json()['token']}"}
+    assert api.get("/api/me", headers=h).json()["display_name"] == "Ada Lovelace"
+    assert api.patch("/api/me", json={"display_name": "Ada"}, headers=h).json()["display_name"] == "Ada"
+    # Logging in doesn't apply the sign-up password rule (only the stored hash matters).
+    assert api.post("/api/auth/login", json={"email": body["email"], "password": "x"}).status_code == 401
+
+
+def test_data_is_scoped_to_the_signed_in_user(api):
+    ha, hb = ({"Authorization": f"Bearer {api.post('/api/auth/register', json=creds()).json()['token']}"}
+              for _ in range(2))
+    goal = {"activity": "run", "sessions_per_week": 3, "duration_minutes": 45}
+    created = api.post("/api/goals", json=goal, headers=ha)
+    assert created.status_code in (200, 201), created.text
+    gid = created.json()["id"]
+    assert [g["id"] for g in api.get("/api/goals", headers=ha).json()] == [gid]
+    assert api.get("/api/goals", headers=hb).json() == []
+    assert api.patch(f"/api/goals/{gid}", json={"sessions_per_week": 1}, headers=hb).status_code == 404
+    assert api.get("/api/availability", headers=hb).json()["exceptions"] == []

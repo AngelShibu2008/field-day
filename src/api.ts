@@ -1,11 +1,24 @@
-// Typed client for the fieldday backend (backend/main.py).
+// Typed client for the Sunpocket backend (backend/main.py).
 // Base URL: VITE_API_URL (see .env.example), default http://localhost:8000.
 
 export const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ??
   "http://localhost:8000";
 
-const USER_KEY = "fieldday.userId";
-const TOKEN_KEY = "fieldday.token";
+const TOKEN_KEY = "sunpocket.token";
+
+// Settings saved by the app before it was renamed (fieldday.*) move to sunpocket.* once.
+(() => {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith("fieldday.")) continue;
+      const next = "sunpocket." + key.slice("fieldday.".length);
+      if (localStorage.getItem(next) === null) localStorage.setItem(next, localStorage.getItem(key) ?? "");
+      localStorage.removeItem(key);
+    }
+  } catch {
+    /* storage unavailable */
+  }
+})();
 
 export function getToken(): string | null {
   try {
@@ -24,29 +37,21 @@ export function setToken(token: string | null) {
   }
 }
 
-/** Auth headers: a session token when signed in with a password, else the dev X-User-Id header. */
-function authHeaders(): Record<string, string> {
-  const token = getToken();
-  if (token) return { Authorization: `Bearer ${token}` };
-  const userId = getUserId();
-  return userId ? { "X-User-Id": userId } : {};
-}
-
-export function getUserId(): string | null {
+/** Email of an account used before passwords existed (pre-fills the sign-in form). */
+export function getLegacyEmail(): string | null {
   try {
-    return localStorage.getItem(USER_KEY);
+    return localStorage.getItem("sunpocket.userId");
   } catch {
     return null;
   }
 }
 
-export function setUserId(id: string | null) {
-  try {
-    if (id) localStorage.setItem(USER_KEY, id);
-    else localStorage.removeItem(USER_KEY);
-  } catch {
-    /* storage unavailable: session-only sign-in */
-  }
+/** Fired when the server rejects the saved session (expired, or signed out everywhere). */
+export const SESSION_EXPIRED_EVENT = "sunpocket:session-expired";
+
+function authHeaders(): Record<string, string> {
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 export class ApiError extends Error {
@@ -71,15 +76,19 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
-    throw new ApiError(`Can't reach the fieldday server at ${API_URL}. Is the backend running?`, 0);
+    throw new ApiError(`Can't reach the Sunpocket server at ${API_URL}. Is the backend running?`, 0);
   }
   if (response.status === 204) return undefined as T;
   const data = await response.json().catch(() => null);
+  if (response.status === 401 && getToken() && !path.startsWith("/api/auth/")) {
+    setToken(null);
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  }
   if (!response.ok) {
     if (response.status === 405) {
       // The route exists but not for this method: the server is running older code.
       throw new ApiError(
-        "The fieldday server is running an older version that can't do this yet. Restart the backend (python -m backend.dev) and try again.",
+        "The Sunpocket server is running an older version that can't do this yet. Restart the backend (python -m backend.dev) and try again.",
         405,
       );
     }
@@ -98,7 +107,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export type TimeOfDay = "morning" | "midday" | "afternoon" | "evening";
 
-export type User = { id: number; auth_subject: string; email: string | null; timezone: string };
+export type AuthUser = { id: number; email: string | null; display_name: string | null; timezone: string };
+export type User = { id: number; auth_subject: string; email: string | null; display_name: string | null; timezone: string };
 
 export type LocationResult = {
   weatherapi_id: number;
@@ -694,12 +704,17 @@ export const api = {
   health: () => request<{ ok: boolean; weather_configured: boolean; gemini_configured: boolean }>("GET", "/api/health"),
 
   me: () => request<User>("GET", "/api/me"),
-  authMode: () => request<{ mode: "dev" | "token" }>("GET", "/api/auth/mode"),
-  register: (email: string, password: string) =>
-    request<{ token: string }>("POST", "/api/auth/register", { email, password, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-  login: (email: string, password: string) => request<{ token: string }>("POST", "/api/auth/login", { email, password }),
+  register: (email: string, password: string, name?: string) =>
+    request<{ token: string; user: AuthUser }>("POST", "/api/auth/register", {
+      email,
+      password,
+      name,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }),
+  login: (email: string, password: string) =>
+    request<{ token: string; user: AuthUser }>("POST", "/api/auth/login", { email, password }),
   logoutAll: () => request<{ signed_out: boolean }>("POST", "/api/auth/logout-all"),
-  updateMe: (patch: Partial<Pick<User, "email" | "timezone">>) => request<User>("PATCH", "/api/me", patch),
+  updateMe: (patch: Partial<Pick<User, "email" | "display_name" | "timezone">>) => request<User>("PATCH", "/api/me", patch),
 
   searchLocations: (q: string) =>
     request<LocationResult[]>("GET", `/api/locations/search?q=${encodeURIComponent(q)}`),
@@ -750,7 +765,7 @@ export const api = {
     try {
       response = await fetch(`${API_URL}/api/plans/${planId}/export.ics`, { headers: authHeaders() });
     } catch {
-      throw new ApiError(`Can't reach the fieldday server at ${API_URL}. Is the backend running?`, 0);
+      throw new ApiError(`Can't reach the Sunpocket server at ${API_URL}. Is the backend running?`, 0);
     }
     if (!response.ok) throw new ApiError(`Calendar export failed (${response.status})`, response.status);
     return response.blob();

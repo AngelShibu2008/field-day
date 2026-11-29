@@ -2,7 +2,7 @@
 
 Creates any missing tables and adds any missing (nullable or defaulted) columns — the same
 additive logic as `db.ensure_schema`, now recorded as a migration. Safe on an empty database, on
-a database created by any earlier fieldday version, and when run twice. Later schema changes are
+a database created by any earlier fieldday/Sunpocket version, and when run twice. Later schema changes are
 regular Alembic revisions (`alembic revision --autogenerate`).
 
 Revision ID: 0001_baseline

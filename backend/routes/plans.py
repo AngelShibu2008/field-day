@@ -250,7 +250,7 @@ def export_plan(plan_id: int, user: CurrentUser, db: DB):
     return Response(
         content=ics.plan_to_ics(plan),
         media_type="text/calendar; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="fieldday-plan-{plan.id}.ics"'},
+        headers={"Content-Disposition": f'attachment; filename="sunpocket-plan-{plan.id}.ics"'},
     )
 
 

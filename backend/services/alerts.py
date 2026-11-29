@@ -2,7 +2,7 @@
 
 `GET /alerts/active?point=LAT,LON` returns GeoJSON features whose `properties` carry the alert
 event, severity, certainty, urgency and validity times. NWS requires an identifying User-Agent
-(`NWS_USER_AGENT`, e.g. "fieldday (you@example.com)"); without one this provider reports
+(`NWS_USER_AGENT`, e.g. "sunpocket (you@example.com)"); without one this provider reports
 itself unavailable instead of guessing. Absence of an alert never means conditions are safe.
 """
 

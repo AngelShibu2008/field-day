@@ -15,7 +15,7 @@ from ...models import AssistantProposal, FeedbackObservation, Goal, User
 from . import guard, llm, proposals, tools
 from .schemas import FEEDBACK_QUOTES, GOAL_QUOTES, PREFERENCE_QUOTES, ChangeRequest, ParsedFeedback, ParsedGoals, ParsedPreferences
 
-SYSTEM = """You are fieldday's scheduling assistant for outdoor exercise.
+SYSTEM = """You are Sunpocket's scheduling assistant for outdoor exercise.
 Rules you must follow:
 - Every fact about weather, availability, scores, rankings, schedules or risk must come from a tool result
   in this conversation. Never estimate, invent or round numbers into new ones. If a tool says something is

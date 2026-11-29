@@ -959,6 +959,34 @@
   color: var(--muted);
   font-size: 11px;
 }
+.identity-edit {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.identity-edit input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--line, #ddd);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.identity-edit button:disabled {
+  opacity: 0.45;
+}
+.auth-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.auth-note .text-button {
+  display: inline;
+  padding: 0;
+  font-size: inherit;
+}
 .identity button {
   border: 0;
   background: none;

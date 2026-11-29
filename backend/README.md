@@ -1,4 +1,4 @@
-# fieldday backend
+# Sunpocket backend
 
 A Python FastAPI service that builds weather-aware exercise schedules. The pipeline is: forecast → candidate windows → deterministic utility ranking → CP-SAT optimization → validation → explanations. Decisions come only from those algorithms. An optional Gemini assistant and a Google Calendar connection sit on top (see below). See [ARCHITECTURE.md](../ARCHITECTURE.md), [ALGORITHMS.md](../ALGORITHMS.md) and [API_DOCUMENTATION.md](../API_DOCUMENTATION.md) at the repo root.
 
@@ -27,7 +27,7 @@ The backend calls `GET /v1/search.json`, `GET /v1/forecast.json` and `GET /v1/cu
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DATABASE_URL` | SQLite at `backend/fieldday.db` | Any SQLAlchemy URL, for example Postgres |
+| `DATABASE_URL` | SQLite at `backend/sunpocket.db` (or an existing `backend/fieldday.db`) | Any SQLAlchemy URL, for example Postgres |
 | `CORS_ORIGINS` | `http://localhost:8443,http://localhost:5173` | Frontend origins that may call the API |
 | `CANDIDATE_STEP_MINUTES` | `15` | Sliding-window stride between candidate start times |
 | `PLANNING_HORIZON_DAYS` | `7` | Days each plan covers. Days past the weather forecast (3 on the free WeatherAPI plan) get *provisional* runs: chosen by availability and daylight only, labelled “forecast not out yet”, and re-checked by “Check latest forecast”. |
@@ -40,7 +40,7 @@ The backend calls `GET /v1/search.json`, `GET /v1/forecast.json` and `GET /v1/cu
 Use **Python 3.10–3.12**. OR-Tools doesn't publish builds for newer versions yet; on Python 3.15, `pip install` fails with `No matching distribution found for ortools`.
 
 ```bash
-python3 --version   # check first; if it's too new, use e.g. /opt/anaconda3/bin/python3 or `conda create -n fieldday python=3.12`
+python3 --version   # check first; if it's too new, use e.g. /opt/anaconda3/bin/python3 or `conda create -n sunpocket python=3.12`
 python3 -m venv backend/.venv && source backend/.venv/bin/activate
 pip install -r backend/requirements.txt
 python -m backend.dev                             # run from the repo root; PORT=8001 to change the port
@@ -119,7 +119,7 @@ Each plan becomes one ranking group. Labels come from explicit feedback ratings;
 2. Put `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` and `FRONTEND_URL` (where Vite runs, e.g. `http://localhost:8443`) in `backend/.env`. Optionally set `TOKEN_ENCRYPTION_KEY`.
 3. In the app: **You → Google Calendar → Connect**. The first permission is availability only (`calendar.events.freebusy`). **Allow** under "Add runs to your calendar" asks for `calendar.events.owned` as a separate step.
 
-Busy intervals (times only, never titles or attendees) are synced with `freeBusy`, merged, stored in UTC and subtracted from your availability before preparation/travel buffers are applied. Events are created only after you confirm, with deterministic IDs so retries can't duplicate them, and fieldday only updates or deletes events it created. Disconnecting revokes the Google token and deletes stored tokens and busy times. Manual availability and `.ics` export keep working without a connection.
+Busy intervals (times only, never titles or attendees) are synced with `freeBusy`, merged, stored in UTC and subtracted from your availability before preparation/travel buffers are applied. Events are created only after you confirm, with deterministic IDs so retries can't duplicate them, and Sunpocket only updates or deletes events it created. Disconnecting revokes the Google token and deletes stored tokens and busy times. Manual availability and `.ics` export keep working without a connection.
 
 ## Gemini assistant
 
@@ -152,7 +152,7 @@ Requests are rate-limited per user (`ASSISTANT_RATE_LIMIT_PER_MINUTE`), time out
 Plan tab → **Import calendar** asks Google for read-only access to event details
 (`calendar.events.readonly` and `calendar.calendarlist.readonly`), in addition to freeBusy.
 Events become commitments. Free, declined and working-location events don't block, and you can
-mark any event "Ignore". fieldday never changes your Google events, and titles are never sent to
+mark any event "Ignore". Sunpocket never changes your Google events, and titles are never sent to
 Gemini. While your OAuth consent screen is in *Testing*, add each Google account as a test user.
 
 ## Radar, ensemble and personalization settings
@@ -172,4 +172,4 @@ Optional research extras: `pip install -r backend/requirements-research.txt` (py
 
 ## NWS alerts
 
-Set `NWS_USER_AGENT` (e.g. `fieldday (you@example.com)`) to enable `api.weather.gov` active alerts for US locations. They are informational in this phase; they don't yet act as a scheduling constraint.
+Set `NWS_USER_AGENT` (e.g. `Sunpocket (you@example.com)`) to enable `api.weather.gov` active alerts for US locations. They are informational in this phase; they don't yet act as a scheduling constraint.

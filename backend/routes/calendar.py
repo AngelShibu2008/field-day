@@ -166,7 +166,7 @@ def update_event(event_id: str, body: EventPatch, user: CurrentUser, db: DB):
         raise HTTPException(400, "Changing a calendar event needs explicit confirmation (confirm: true).")
     tracked = db.scalar(select(CalendarEvent).where(CalendarEvent.user_id == user.id, CalendarEvent.google_event_id == event_id))
     if tracked is None:
-        raise HTTPException(404, "That event wasn't created by fieldday, so it won't be changed.")
+        raise HTTPException(404, "That event wasn't created by Sunpocket, so it won't be changed.")
     session, plan = _session(db, user, body.session_id or tracked.session_id)
     return _event_out(_guarded(gc.update_event, db, user, event_id, session, plan))
 

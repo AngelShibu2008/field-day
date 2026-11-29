@@ -1,6 +1,6 @@
 # Implementation Plan — Adaptive Radar-Aware Exercise Scheduling
 
-This plan extends the existing **fieldday** app (FastAPI backend in `backend/`, React + Vite
+This plan extends the existing **Sunpocket** app (FastAPI backend in `backend/`, React + Vite
 frontend in `src/`). It is incremental: each phase ends with passing tests and a report.
 Status markers: ✅ done · 🚧 in progress · ⏳ planned · ⛔ blocked (reason given).
 

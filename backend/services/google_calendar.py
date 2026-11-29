@@ -482,7 +482,7 @@ def list_calendars(db: Session, user: User) -> list[dict[str, Any]]:
 
 def event_id_for(user_id: int, session_id: int) -> str:
     """Deterministic Google event id (base32hex: a–v, 0–9), so retries can't create duplicates."""
-    raw = f"fieldday:{user_id}:{session_id}".encode()
+    raw = f"fieldday:{user_id}:{session_id}".encode()  # pre-rename seed: keeps ids of synced events stable
     return "fd" + base64.b32hexencode(raw).decode().lower().rstrip("=")
 
 
@@ -500,11 +500,12 @@ def _event_body(session: Any, plan: Any, event_id: str | None = None) -> dict[st
     minutes = (c.end_epoch - c.start_epoch) // 60
     body = {
         "summary": f"{_session_label(plan, session)} ({minutes} min)",
-        "description": "Planned by fieldday."
+        "description": "Planned by Sunpocket."
         + (" Tentative: no forecast for this day yet." if c.display.get("provisional") else ""),
         "start": {"dateTime": datetime.fromtimestamp(c.start_epoch, ZoneInfo(tz)).isoformat(), "timeZone": tz},
         "end": {"dateTime": datetime.fromtimestamp(c.end_epoch, ZoneInfo(tz)).isoformat(), "timeZone": tz},
         "transparency": "opaque",
+        # Property keys predate the rename; kept so existing events stay recognised.
         "extendedProperties": {"private": {"fieldday_session": str(session.id), "fieldday_plan": str(plan.id)}},
     }
     if event_id:
@@ -548,7 +549,7 @@ def create_event(db: Session, user: User, session: Any, plan: Any) -> tuple[Cale
 def _tracked(db: Session, user: User, google_event_id: str) -> CalendarEvent:
     row = db.scalar(select(CalendarEvent).where(CalendarEvent.user_id == user.id, CalendarEvent.google_event_id == google_event_id))
     if row is None or row.status != "active":
-        raise CalendarError("That event wasn't created by fieldday, so it won't be changed.", 404)
+        raise CalendarError("That event wasn't created by Sunpocket, so it won't be changed.", 404)
     return row
 
 

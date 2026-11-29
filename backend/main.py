@@ -1,4 +1,4 @@
-"""fieldday backend. Run from the repo root:  uvicorn backend.main:app --reload --port 8000"""
+"""Sunpocket backend. Run from the repo root:  uvicorn backend.main:app --reload --port 8000"""
 
 import logging
 import threading
@@ -38,7 +38,7 @@ async def lifespan(_: FastAPI):
     stop.set()
 
 
-app = FastAPI(title="fieldday API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Sunpocket API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

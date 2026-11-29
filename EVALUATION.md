@@ -183,7 +183,7 @@ Setup:
 
 | Model | Held-out pairwise accuracy (mean ± sd, n = 60) |
 |---|---|
-| Activity-specific posteriors (what fieldday does) | **0.698 ± 0.105** |
+| Activity-specific posteriors (what Sunpocket does) | **0.698 ± 0.105** |
 | One pooled posterior across activities (20 answers) | 0.681 ± 0.098 |
 | No learning | 0.500 |
 

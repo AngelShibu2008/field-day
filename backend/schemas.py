@@ -64,11 +64,13 @@ class UserOut(BaseModel):
     id: int
     auth_subject: str
     email: str | None
+    display_name: str | None = None
     timezone: str
 
 
 class UserUpdate(BaseModel):
     email: str | None = None
+    display_name: str | None = Field(default=None, max_length=120)
     timezone: str | None = None
 
 

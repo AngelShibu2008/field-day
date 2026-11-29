@@ -10,7 +10,7 @@ import uuid
 
 import pytest
 
-_TMP = tempfile.mkdtemp(prefix="fieldday-tests-")
+_TMP = tempfile.mkdtemp(prefix="sunpocket-tests-")
 FAKE_KEY = "test-key-DO-NOT-LEAK-7f3a9c"
 # TEST_DATABASE_URL runs the suite against another database (e.g. PostgreSQL, as on Railway).
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{_TMP}/test.db"
@@ -24,7 +24,7 @@ os.environ["GOOGLE_CLIENT_ID"] = "test-client.apps.googleusercontent.com"
 os.environ["GOOGLE_CLIENT_SECRET"] = "test-secret-DO-NOT-LEAK"
 os.environ["GOOGLE_REDIRECT_URI"] = "http://localhost:8000/auth/google/callback"
 os.environ["FRONTEND_URL"] = "http://localhost:8443"
-os.environ["NWS_USER_AGENT"] = "fieldday-tests (tests@example.com)"
+os.environ["NWS_USER_AGENT"] = "sunpocket-tests (tests@example.com)"
 from cryptography.fernet import Fernet  # noqa: E402
 
 os.environ["TOKEN_ENCRYPTION_KEY"] = Fernet.generate_key().decode()

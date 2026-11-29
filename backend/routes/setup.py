@@ -43,6 +43,8 @@ def update_me(body: UserUpdate, user: CurrentUser, db: DB):
         user.timezone = body.timezone
     if body.email is not None:
         user.email = body.email
+    if body.display_name is not None:
+        user.display_name = body.display_name.strip() or None
     db.commit()
     return user
 

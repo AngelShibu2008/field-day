@@ -12,8 +12,8 @@ import {
   ExceptionInput,
   Forecast,
   ForecastHour,
+  getLegacyEmail,
   getToken,
-  getUserId,
   Goal,
   GoalInput,
   Location,
@@ -22,8 +22,8 @@ import {
   PlanSession,
   PreferredConditions,
   Proposal,
+  SESSION_EXPIRED_EVENT,
   setToken,
-  setUserId,
   SyncResult,
   TimeOfDay,
   Utility,
@@ -39,6 +39,7 @@ const COMMITMENT_ICON = "bbcd9.svg";
 type Screen = "signin" | "signup" | "today" | "plan" | "review" | "weather" | "you" | "assistant" | "radar" | "insights";
 type Unit = "C" | "F";
 type Prefs = { limits: WeatherLimits; preferred: PreferredConditions };
+type SignInHandler = (email: string, password: string, name?: string, isNew?: boolean) => void;
 type Go = (screen: Screen) => void;
 
 // ── Small storage helpers (per-browser conveniences only) ──────────────────
@@ -240,7 +241,7 @@ function Brand() {
   return (
     <div className="brand">
       <Icon src="ace9a.svg" size={25} />
-      <span>fieldday</span>
+      <span>sunpocket</span>
     </div>
   );
 }
@@ -440,18 +441,38 @@ function AuthHeader() {
   return (
     <div className="auth-header">
       <Brand />
-      <button className="text-button" onClick={() => window.alert("Fieldday help is on the way.")}>
+      <button className="text-button" onClick={() => window.alert("Sunpocket help is on the way.")}>
         Help
       </button>
     </div>
   );
 }
 
-function PasswordInput({ placeholder, name = "password" }: { placeholder: string; name?: string }) {
+function PasswordInput({
+  placeholder,
+  name = "password",
+  pattern,
+  title,
+}: {
+  placeholder: string;
+  name?: string;
+  pattern?: string;
+  title?: string;
+}) {
   const [visible, setVisible] = useState(false);
+  const creating = pattern !== undefined;
   return (
     <div className="password-wrap">
-      <input type={visible ? "text" : "password"} placeholder={placeholder} name={name} required minLength={8} />
+      <input
+        type={visible ? "text" : "password"}
+        placeholder={placeholder}
+        name={name}
+        required
+        minLength={creating ? 8 : undefined}
+        pattern={pattern}
+        title={title}
+        autoComplete={creating ? "new-password" : "current-password"}
+      />
       <button
         type="button"
         onClick={() => setVisible(!visible)}
@@ -476,12 +497,13 @@ function AuthDivider({ children }: { children: React.ReactNode }) {
 const socialNotReady = () =>
   window.alert("Social sign-in isn't connected yet. Use your email for now.");
 
-function SignIn({ go, onSignIn }: { go: Go; onSignIn: (email: string, name?: string, password?: string, isNew?: boolean) => void }) {
-  const [email, setEmail] = useState("");
+function SignIn({ go, onSignIn, busy }: { go: Go; onSignIn: SignInHandler; busy: boolean }) {
+  const legacyEmail = getLegacyEmail();
+  const [email, setEmail] = useState(legacyEmail ?? "");
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const password = String(new FormData(event.target as HTMLFormElement).get("password") ?? "");
-    onSignIn(email, undefined, password, false);
+    onSignIn(email, password, undefined, false);
   };
   return (
     <main className="auth-screen">
@@ -513,15 +535,26 @@ function SignIn({ go, onSignIn }: { go: Go; onSignIn: (email: string, name?: str
           Password
           <PasswordInput placeholder="Enter your password" />
         </label>
+        {legacyEmail && (
+          <small className="auth-note">
+            Sunpocket now uses passwords. If you used it before with {legacyEmail}, choose{" "}
+            <button type="button" className="text-button" onClick={() => go("signup")}>
+              Create an account
+            </button>{" "}
+            with the same email to keep your plans.
+          </small>
+        )}
         <button
           type="button"
           className="forgot"
-          onClick={() => window.alert("A reset link would be sent to your email.")}
+          onClick={() =>
+            window.alert("Password reset by email isn't available yet. Ask whoever runs this Sunpocket server to help.")
+          }
         >
           Forgot password?
         </button>
-        <PrimaryButton type="submit" icon="8197c.svg">
-          Sign in
+        <PrimaryButton type="submit" icon="8197c.svg" disabled={busy}>
+          {busy ? "Signing in…" : "Sign in"}
         </PrimaryButton>
       </form>
       <div className="social-block">
@@ -532,21 +565,21 @@ function SignIn({ go, onSignIn }: { go: Go; onSignIn: (email: string, name?: str
         </div>
       </div>
       <p className="switch-auth">
-        New to Fieldday? <button onClick={() => go("signup")}>Create an account</button>
+        New to Sunpocket? <button onClick={() => go("signup")}>Create an account</button>
       </p>
       <p className="privacy">Your day is yours. We never sell your personal data.</p>
     </main>
   );
 }
 
-function SignUp({ go, onSignIn }: { go: Go; onSignIn: (email: string, name?: string, password?: string, isNew?: boolean) => void }) {
+function SignUp({ go, onSignIn, busy }: { go: Go; onSignIn: SignInHandler; busy: boolean }) {
   const [terms, setTerms] = useState(true);
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(getLegacyEmail() ?? "");
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const password = String(new FormData(event.target as HTMLFormElement).get("password") ?? "");
-    if (terms) onSignIn(email, name, password, true);
+    if (terms) onSignIn(email, password, name, true);
   };
   return (
     <main className="auth-screen signup-screen">
@@ -573,7 +606,7 @@ function SignUp({ go, onSignIn }: { go: Go; onSignIn: (email: string, name?: str
         </label>
         <label>
           Password
-          <PasswordInput placeholder="Create a password" />
+          <PasswordInput placeholder="Create a password" pattern={".*\\d.*"} title="Use at least 8 characters, including a number." />
           <small>Use at least 8 characters, including a number.</small>
         </label>
         <label className="terms">
@@ -584,8 +617,8 @@ function SignUp({ go, onSignIn }: { go: Go; onSignIn: (email: string, name?: str
           />
           <span>I agree to the Terms of service and Privacy policy.</span>
         </label>
-        <PrimaryButton type="submit" icon="8197c.svg">
-          Create account
+        <PrimaryButton type="submit" icon="8197c.svg" disabled={busy || !terms}>
+          {busy ? "Creating account…" : "Create account"}
         </PrimaryButton>
       </form>
       <div className="social-block">
@@ -1560,7 +1593,7 @@ function Review({
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `fieldday-plan-${plan.id}.ics`;
+      link.download = `sunpocket-plan-${plan.id}.ics`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -1756,6 +1789,7 @@ function You({
   rules,
   onSave,
   onSignOut,
+  onRename,
   calendar,
   privacy,
 }: {
@@ -1775,6 +1809,7 @@ function You({
   rules: AvailabilityRule[];
   onSave: (draft: PreferenceDraft) => Promise<boolean>;
   onSignOut: () => void;
+  onRename: (name: string) => Promise<boolean | undefined>;
   calendar: React.ReactNode;
   privacy?: React.ReactNode;
 }) {
@@ -1794,6 +1829,11 @@ function You({
   );
   const [draft, setDraft] = useState(initial);
   const [saved, setSaved] = useState(false);
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const saveName = async (event: FormEvent) => {
+    event.preventDefault();
+    if (editingName !== null && editingName.trim() && (await onRename(editingName))) setEditingName(null);
+  };
   useEffect(() => setDraft(initial), [initial]);
   const update = (patch: Partial<PreferenceDraft>) => {
     setDraft((d) => ({ ...d, ...patch }));
@@ -1812,15 +1852,35 @@ function You({
   return (
     <>
       <main className="page you-page">
-        <TopContext title="Your Fieldday" onBack={() => go("today")} action={<span />} />
+        <TopContext title="Your Sunpocket" onBack={() => go("today")} action={<span />} />
         <h1>Account &amp; preferences</h1>
         <section className="identity">
           <span>{initials}</span>
-          <div>
-            <strong>{displayName}</strong>
-            <small>{email}</small>
-          </div>
-          <button onClick={() => window.alert("Profile editing is coming soon.")}>Edit</button>
+          {editingName === null ? (
+            <>
+              <div>
+                <strong>{displayName}</strong>
+                <small>{email}</small>
+              </div>
+              <button onClick={() => setEditingName(displayName)}>Edit</button>
+            </>
+          ) : (
+            <form className="identity-edit" onSubmit={saveName}>
+              <input
+                aria-label="Your name"
+                value={editingName}
+                maxLength={120}
+                autoFocus
+                onChange={(e) => setEditingName(e.target.value)}
+              />
+              <button type="submit" disabled={!editingName.trim()}>
+                Save
+              </button>
+              <button type="button" onClick={() => setEditingName(null)}>
+                Cancel
+              </button>
+            </form>
+          )}
         </section>
         <section className="settings-section">
           <h2>Home base</h2>
@@ -1993,7 +2053,7 @@ function You({
             {saved ? "Preferences saved" : "Save preferences"}
           </PrimaryButton>
           <small>
-            {location ? "Fieldday always asks before changing your schedule." : "Add a location to save weather preferences."}
+            {location ? "Sunpocket always asks before changing your schedule." : "Add a location to save weather preferences."}
           </small>
         </div>
         {calendar}
@@ -2032,7 +2092,7 @@ function CalendarSettings({
       {!status.configured ? (
         <Setting title="Not available" subtitle="The server has no Google OAuth client configured. Manual availability and .ics export still work." />
       ) : !status.connected ? (
-        <Setting title="Not connected" subtitle="Fieldday reads only when you're busy, never event details.">
+        <Setting title="Not connected" subtitle="Sunpocket reads only when you're busy, never event details.">
           <button className="text-button" onClick={() => onConnect(false)}>
             Connect
           </button>
@@ -2059,7 +2119,7 @@ function CalendarSettings({
           </Setting>
           <Setting
             title="Add sessions to your calendar"
-            subtitle={status.can_write_events ? "Allowed. Fieldday only edits events it created." : "Needs one more permission from Google."}
+            subtitle={status.can_write_events ? "Allowed. Sunpocket only edits events it created." : "Needs one more permission from Google."}
           >
             {!status.can_write_events && (
               <button className="text-button" onClick={() => onConnect(true)}>
@@ -2069,7 +2129,7 @@ function CalendarSettings({
           </Setting>
           {confirming ? (
             <div className="delete-confirm" role="group" aria-label="Confirm disconnecting Google Calendar">
-              <p>Disconnect Google Calendar? Fieldday deletes its stored access and busy times.</p>
+              <p>Disconnect Google Calendar? Sunpocket deletes its stored access and busy times.</p>
               <div>
                 <button type="button" onClick={() => setConfirming(false)} autoFocus>
                   Cancel
@@ -2305,16 +2365,18 @@ function AssistantScreen({
 // ── App: state + backend wiring ────────────────────────────────────────────
 
 export default function App() {
-  const [userId, setUserIdState] = useState<string | null>(getUserId);
-  const [screen, setScreen] = useState<Screen>(getUserId() ? "today" : "signin");
+  // The signed-in session is the saved token; every request sends it and the server scopes all
+  // data (locations, goals, plans, calendar) to that account.
+  const [session, setSession] = useState<string | null>(getToken);
+  const [screen, setScreen] = useState<Screen>(getToken() ? "today" : "signin");
   const [busy, setBusy] = useState<string | null>(null);
   const [calendarStatus, setCalendarStatus] = useState<CalendarStatus | null>(null);
   const [assistantAvailable, setAssistantAvailable] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [unit, setUnitState] = useState<Unit>(readLocal("fieldday.unit") === "F" ? "F" : "C");
-  const [forecastAlerts, setForecastAlertsState] = useState(readLocal("fieldday.alerts") !== "off");
-  const [displayName, setDisplayName] = useState(readLocal("fieldday.name") ?? "");
+  const [unit, setUnitState] = useState<Unit>(readLocal("sunpocket.unit") === "F" ? "F" : "C");
+  const [forecastAlerts, setForecastAlertsState] = useState(readLocal("sunpocket.alerts") !== "off");
+  const [displayName, setDisplayName] = useState("");
 
   const [email, setEmail] = useState("");
   const [locations, setLocations] = useState<Location[]>([]);
@@ -2365,22 +2427,22 @@ export default function App() {
 
   const setUnit = (u: Unit) => {
     setUnitState(u);
-    writeLocal("fieldday.unit", u);
+    writeLocal("sunpocket.unit", u);
   };
   const setForecastAlerts = (on: boolean) => {
     setForecastAlertsState(on);
-    writeLocal("fieldday.alerts", on ? "on" : "off");
+    writeLocal("sunpocket.alerts", on ? "on" : "off");
   };
   const setLocationId = (id: number) => {
     setLocationIdState(id);
-    writeLocal("fieldday.locationId", String(id));
+    writeLocal("sunpocket.locationId", String(id));
   };
 
   // Bootstrap after sign-in: user, locations, availability, goal, plans.
   const bootstrapped = useRef<string | null>(null);
   useEffect(() => {
-    if (!userId || bootstrapped.current === userId) return;
-    bootstrapped.current = userId;
+    if (!session || bootstrapped.current === session) return;
+    bootstrapped.current = session;
     api.calendarStatus().then(setCalendarStatus).catch(() => setCalendarStatus(null));
     api.assistantStatus().then((s) => setAssistantAvailable(s.available)).catch(() => setAssistantAvailable(false));
     run("Loading your plan…", async () => {
@@ -2389,6 +2451,11 @@ export default function App() {
       let me = await api.me();
       if (!me.email && me.auth_subject.includes("@")) me = await api.updateMe({ email: me.auth_subject });
       setEmail(me.email ?? me.auth_subject);
+      // A name saved in this browser by an older version moves to the account once.
+      const legacyName = readLocal("sunpocket.name");
+      if (!me.display_name && legacyName) me = await api.updateMe({ display_name: legacyName });
+      writeLocal("sunpocket.name", null);
+      setDisplayName(me.display_name ?? "");
       const [locs, availability, goals, accepted, drafts, proposed] = await Promise.all([
         api.locations(),
         api.availability(),
@@ -2398,7 +2465,7 @@ export default function App() {
         api.plans("proposed"),
       ]);
       setLocations(locs);
-      const savedId = Number(readLocal("fieldday.locationId"));
+      const savedId = Number(readLocal("sunpocket.locationId"));
       setLocationIdState(locs.find((l) => l.id === savedId)?.id ?? locs[0]?.id ?? null);
 
       setRules(
@@ -2414,11 +2481,11 @@ export default function App() {
       const pending = latest([...proposed, ...drafts].sort((a, b) => b.created_at.localeCompare(a.created_at)));
       setPendingPlan(pending);
     });
-  }, [userId, run]);
+  }, [session, run]);
 
   // Forecast + preferences follow the selected location.
   useEffect(() => {
-    if (!userId || locationId === null) {
+    if (!session || locationId === null) {
       setForecast(null);
       setPrefs(null);
       return;
@@ -2433,51 +2500,65 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [userId, locationId, run]);
+  }, [session, locationId, run]);
 
   // ── Actions ──
 
-  const signIn = async (rawEmail: string, name?: string, password?: string, isNew?: boolean) => {
-    const id = rawEmail.trim().toLowerCase();
-    if (!id) return;
-    // Token mode: real accounts. Dev mode keeps the X-User-Id header (no password check).
-    const mode = await api.authMode().then((m) => m.mode).catch(() => "dev");
-    if (mode === "token") {
-      try {
-        const { token } = isNew ? await api.register(id, password ?? "") : await api.login(id, password ?? "");
-        setToken(token);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Sign-in failed");
-        return;
-      }
-    }
-    if (name) {
-      setDisplayName(name);
-      writeLocal("fieldday.name", name);
-    } else if (!readLocal("fieldday.name")) {
-      setDisplayName(id.split("@")[0]);
-    }
-    setUserId(id);
-    setUserIdState(id);
+  const signIn = async (rawEmail: string, password: string, name?: string, isNew?: boolean) => {
+    const email = rawEmail.trim().toLowerCase();
+    if (!email || !password) return;
+    const result = await run(isNew ? "Creating your account…" : "Signing in…", () =>
+      isNew ? api.register(email, password, name?.trim() || undefined) : api.login(email, password),
+    );
+    if (!result) return; // the error banner says why
+    setToken(result.token);
+    writeLocal("sunpocket.userId", null); // pre-password identity, no longer used
+    setEmail(result.user.email ?? email);
+    setDisplayName(result.user.display_name ?? "");
+    setSession(result.token);
     go("today");
   };
 
-  const signOut = () => {
+  const clearUserState = useCallback(() => {
     setToken(null);
-    setUserId(null);
-    setUserIdState(null);
+    setSession(null);
     bootstrapped.current = null;
+    setEmail("");
+    setDisplayName("");
     setLocations([]);
     setLocationIdState(null);
-    setGoal(null);
+    setForecast(null);
+    setPrefs(null);
+    setGoals([]);
+    setCatalog([]);
     setRules([]);
     setCommitments([]);
     setLastDeleted(null);
     setAcceptedPlan(null);
     setPendingPlan(null);
     setReviewPlan(null);
-    go("signin");
+    setCalendarStatus(null);
+    setScreen("signin");
+  }, []);
+
+  const signOut = () => {
+    clearUserState();
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
+
+  // The server rejected the saved session (expired or signed out everywhere): back to sign-in.
+  useEffect(() => {
+    const onExpired = () => clearUserState();
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+  }, [clearUserState]);
+
+  const rename = (name: string) =>
+    run("Saving your name…", async () => {
+      const me = await api.updateMe({ display_name: name.trim() });
+      setDisplayName(me.display_name ?? "");
+      return true;
+    });
 
   const pickLocation = (result: LocationResult) =>
     run(`Adding ${result.name}…`, async () => {
@@ -2762,8 +2843,8 @@ export default function App() {
           </button>
         </div>
       )}
-      {screen === "signin" && <SignIn go={go} onSignIn={signIn} />}
-      {screen === "signup" && <SignUp go={go} onSignIn={signIn} />}
+      {screen === "signin" && <SignIn go={go} onSignIn={signIn} busy={busy !== null} />}
+      {screen === "signup" && <SignUp go={go} onSignIn={signIn} busy={busy !== null} />}
       {screen === "today" && (
         <Today
           go={go}
@@ -2895,6 +2976,7 @@ export default function App() {
           rules={rules}
           onSave={savePreferences}
           onSignOut={signOut}
+          onRename={rename}
           privacy={
             <PrivacySettings
               goals={goals}

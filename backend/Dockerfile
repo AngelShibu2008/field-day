@@ -1,7 +1,7 @@
-# fieldday API — FastAPI + OR-Tools + radar (ecCodes/OpenCV/pyproj).
+# Sunpocket API — FastAPI + OR-Tools + radar (ecCodes/OpenCV/pyproj).
 # Build context: the REPOSITORY ROOT (the code is imported as the `backend` package).
 #   Railway: leave Root Directory empty and set RAILWAY_DOCKERFILE_PATH=backend/Dockerfile
-#   Local:   docker build -f backend/Dockerfile -t fieldday-api .
+#   Local:   docker build -f backend/Dockerfile -t sunpocket-api .
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

@@ -1,4 +1,4 @@
-# Deploying fieldday on Railway
+# Deploying Sunpocket on Railway
 
 The app runs as three Railway services in one project:
 
@@ -42,7 +42,7 @@ For **api** and **web**, open **Settings → Networking → Generate Domain**. Y
 | `GEMINI_API_KEY` | optional |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | optional (Google Calendar) |
 | `GOOGLE_REDIRECT_URI` | `https://${{api.RAILWAY_PUBLIC_DOMAIN}}/auth/google/callback` |
-| `NWS_USER_AGENT` | optional, e.g. `fieldday (your-contact)` |
+| `NWS_USER_AGENT` | optional, e.g. `Sunpocket (your-contact)` |
 | `ADMIN_TOKEN` | optional; enables `/api/metrics` |
 | `BACKGROUND_JOBS_ENABLED` | optional, `true` to re-check plans and re-sync calendars periodically |
 
@@ -95,6 +95,15 @@ Then:
 1. Open `https://<api domain>/api/health`. It should show `"ok": true` and `"auth_mode": "token"`.
 2. Open `https://<web domain>`, create an account (email + password), and pick a location.
 
+### Accounts and user data
+
+Sign-up stores the account in Postgres: the email, the name, and a scrypt password hash (never the
+password). Sign-in returns a signed session token that the browser keeps and sends with every
+request. The token lasts `SESSION_TTL_HOURS` (default 720 = 30 days). After that, or after
+**Sign out on all devices**, the app returns to the sign-in screen. Every location, goal, plan,
+preference and calendar connection belongs to one account, and the API returns 404 for another
+user's data. Changing `SECRET_KEY` signs everyone out but keeps their data.
+
 The API **refuses to start** on Railway if `AUTH_MODE` isn't `token`, or if `SECRET_KEY` or
 `TOKEN_ENCRYPTION_KEY` is missing. The deploy log says which. This prevents a public server
 where anyone could act as any user through the development header. For a private demo only,
@@ -111,5 +120,5 @@ where anyone could act as any user through the development header. For a private
   extra setup is needed there.
 - **Memory:** decoding a radar file briefly needs about 300 MB. Use a plan with at least 1 GB.
 - **Time limit:** times are stored as 32-bit epochs in some tables, which is fine until 2038.
-- **Existing local data:** your SQLite `backend/fieldday.db` is not uploaded. A Railway
+- **Existing local data:** your local SQLite database (`backend/sunpocket.db` or `backend/fieldday.db`) is not uploaded. A Railway
   deployment starts with an empty database.

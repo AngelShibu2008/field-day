@@ -1,6 +1,6 @@
 # Architecture
 
-fieldday is a React + Vite frontend (`src/`) and a FastAPI backend (`backend/`) backed by
+Sunpocket is a React + Vite frontend (`src/`) and a FastAPI backend (`backend/`) backed by
 SQLite (PostgreSQL-compatible schema). This file describes what exists today; planned work is
 in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 

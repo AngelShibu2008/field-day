@@ -570,7 +570,7 @@ export function PreferenceDashboard({ locationId, goalId, activity }: { location
   const l = learned.data;
   return (
     <div className="ins-grid">
-      <Panel title="Which would you pick?" subtitle="Two real windows from your forecast, chosen to teach fieldday the most.">
+      <Panel title="Which would you pick?" subtitle="Two real windows from your forecast, chosen to teach Sunpocket the most.">
         {!cal && (
           <button className="primary-button" disabled={busy || !locationId || !goalId} onClick={next}>
             {busy ? "Finding a good question…" : l && l.calibration.answered > 0 ? "Keep going" : "Start (about 1 minute)"}
@@ -599,7 +599,7 @@ export function PreferenceDashboard({ locationId, goalId, activity }: { location
       </Panel>
 
       <Panel
-        title="What fieldday has learned"
+        title="What Sunpocket has learned"
         subtitle={l ? `${l.observations.comparisons} comparisons · ${l.observations.rewards} session outcomes · ${l.ranker_active ? "personal ranking on" : "using your settings until you give feedback"}` : undefined}
       >
         {learned.error && <Note tone="error">{learned.error}</Note>}
@@ -1068,7 +1068,7 @@ export function InsightsScreen({
     <main className="page ins-page">
       <header className="page-intro">
         <p className="eyebrow">Insights</p>
-        <h1>{{ calendar: "Your week, and other ways to plan it", risk: "Weather risk to your goal", why: "Why fieldday chose these times", preferences: "Your weather taste" }[tab]}</h1>
+        <h1>{{ calendar: "Your week, and other ways to plan it", risk: "Weather risk to your goal", why: "Why Sunpocket chose these times", preferences: "Your weather taste" }[tab]}</h1>
       </header>
       <div className="ins-tabs" role="tablist">
         {tabs.map((t) => (

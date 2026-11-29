@@ -9,7 +9,7 @@ are exported with STATUS:TENTATIVE.
 from datetime import datetime, timezone
 from typing import Any
 
-PRODID = "-//fieldday//exercise planner//EN"
+PRODID = "-//Sunpocket//exercise planner//EN"
 
 
 def escape(text: str) -> str:
@@ -38,6 +38,7 @@ def _utc(epoch: int) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+# The UID host predates the rename to Sunpocket; kept so re-imported plans update instead of duplicating.
 def plan_to_ics(plan: Any, host: str = "fieldday.local") -> str:
     now = _utc(int(datetime.now(timezone.utc).timestamp()))
     from .activities import label as activity_label
@@ -53,7 +54,7 @@ def plan_to_ics(plan: Any, host: str = "fieldday.local") -> str:
         f"PRODID:{PRODID}",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
-        f"X-WR-CALNAME:{escape('fieldday plan')}",
+        f"X-WR-CALNAME:{escape('Sunpocket plan')}",
     ]
     for s in sorted(plan.sessions, key=lambda s: s.candidate.start_epoch):
         c = s.candidate

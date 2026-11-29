@@ -180,7 +180,7 @@ def archive_frames(lat: float, lon: float, start: datetime, hours: float, step_m
     t = start.replace(second=0, microsecond=0, tzinfo=timezone.utc)
     t -= timedelta(minutes=t.minute % 2)
     end = t + timedelta(hours=hours)
-    with httpx.Client(timeout=60, headers={"User-Agent": "fieldday-radar-eval/0.1"}) as client:
+    with httpx.Client(timeout=60, headers={"User-Agent": "sunpocket-radar-eval/0.1"}) as client:
         while t <= end:
             name = f"MRMS_PrecipRate_00.00_{t:%Y%m%d-%H%M%S}.grib2.gz"
             path = cache / name

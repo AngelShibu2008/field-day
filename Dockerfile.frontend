@@ -1,7 +1,7 @@
-# fieldday web app — Vite build served by Caddy (static files + SPA fallback).
+# Sunpocket web app — Vite build served by Caddy (static files + SPA fallback).
 # Build context: the REPOSITORY ROOT.
 #   Railway: set RAILWAY_DOCKERFILE_PATH=Dockerfile.frontend and VITE_API_URL (used at BUILD time)
-#   Local:   docker build -f Dockerfile.frontend --build-arg VITE_API_URL=https://api.example.com -t fieldday-web .
+#   Local:   docker build -f Dockerfile.frontend --build-arg VITE_API_URL=https://api.example.com -t sunpocket-web .
 FROM node:22-alpine AS build
 WORKDIR /app
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate

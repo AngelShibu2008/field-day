@@ -153,7 +153,7 @@ PROFILES = {
 
 def run_activity_profiles(seeds: int = 5, questions: int = 10, seed0: int = 100) -> dict:
     """Per simulated user: two activities with different hidden preferences (an archetype for each).
-    Compare (a) activity-specific posteriors (what fieldday does) with (b) one pooled posterior,
+    Compare (a) activity-specific posteriors (what Sunpocket does) with (b) one pooled posterior,
     each trained on the same answers (questions per activity), on held-out pairs per activity."""
     from itertools import combinations
 
