@@ -97,7 +97,12 @@ def test_locked_session_survives_refresh_and_superseded_plans_are_read_only(api,
     assert api.post(f"/api/plans/{plan['id']}/refresh", headers=h).status_code == 409
 
 
-def test_unschedulable_goal_returns_partial_plan_with_reason(api, user_headers):
+def test_unschedulable_goal_returns_partial_plan_with_reason(api, user_headers, monkeypatch):
+    # 7 daily sessions can't fit in a 4-day horizon, whatever the time of day the test runs
+    # (with 7 days, a run before noon could fit all seven 12:00–13:00 windows).
+    from backend.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "planning_horizon_days", 4)
     loc, goal = setup_user(api, user_headers, {"duration_minutes": 30, "sessions_per_week": 7}, start="12:00", end="13:00")
     plan = api.post("/api/plans", json={"location_id": loc["id"], "goal_id": goal["id"]}, headers=user_headers).json()
     assert len(plan["sessions"]) < 7

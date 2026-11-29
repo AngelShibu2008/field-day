@@ -27,6 +27,8 @@ async def lifespan(_: FastAPI):
     problems = settings.production_problems()
     if problems:
         raise RuntimeError("Refusing to start in production: " + "; ".join(problems))
+    for note in settings.setup_notes():
+        logging.getLogger("sunpocket").warning(note)
     init_db()
     settings.model_dir.mkdir(parents=True, exist_ok=True)
     stop = threading.Event()

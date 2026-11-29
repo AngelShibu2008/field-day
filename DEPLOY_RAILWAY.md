@@ -87,6 +87,11 @@ In Google Cloud Console → **APIs & Services → Credentials →** your OAuth c
 
 While the OAuth consent screen is in **Testing**, only listed test users can connect.
 
+If the app says **"Google Calendar isn't set up on this server"**, the api service is missing
+`GOOGLE_CLIENT_ID` or `GOOGLE_CLIENT_SECRET`. Your local `backend/.env` is never copied into the
+image, so add them under **api → Variables**. Railway redeploys automatically. The deploy log also
+prints a warning at startup for each missing optional setting.
+
 ## 6. Deploy and check
 
 Deploy all three services (Railway redeploys automatically on every push to the chosen branch).

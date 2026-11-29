@@ -157,6 +157,19 @@ class Settings(BaseSettings):
 
         return self.environment.lower() == "production" or bool(os.environ.get("RAILWAY_ENVIRONMENT_NAME"))
 
+    def setup_notes(self) -> list[str]:
+        """Optional features that are off or misconfigured; logged at startup (not fatal)."""
+        notes = []
+        if not self.google_configured:
+            notes.append("Google Calendar is off: set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET "
+                         "(on Railway: the api service's Variables; backend/.env is not in the image).")
+        elif self.is_production and "localhost" in self.google_redirect_uri:
+            notes.append("GOOGLE_REDIRECT_URI still points to localhost; set it to "
+                         "https://<api domain>/auth/google/callback and add that URI in Google Cloud Console.")
+        if not self.weatherapi_key:
+            notes.append("WEATHERAPI_KEY is not set: forecasts and planning won't work.")
+        return notes
+
     def production_problems(self) -> list[str]:
         """Settings that are unsafe on a public server. The app refuses to start with any of them."""
         if not self.is_production or self.allow_insecure_dev_auth:

@@ -240,7 +240,7 @@ function WeatherIcon({ src, size = 24, alt = "" }: { src: string | null; size?: 
 function Brand() {
   return (
     <div className="brand">
-      <Icon src="ace9a.svg" size={25} />
+      <Icon src="sunpocket-logo.svg" size={25} alt="" />
       <span>sunpocket</span>
     </div>
   );
@@ -2090,7 +2090,7 @@ function CalendarSettings({
     <section className="settings-section">
       <h2>Google Calendar</h2>
       {!status.configured ? (
-        <Setting title="Not available" subtitle="The server has no Google OAuth client configured. Manual availability and .ics export still work." />
+        <Setting title="Not available" subtitle="Google Calendar isn't set up on this server yet: it needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (on Railway, in the api service's Variables). Manual availability and .ics export still work." />
       ) : !status.connected ? (
         <Setting title="Not connected" subtitle="Sunpocket reads only when you're busy, never event details.">
           <button className="text-button" onClick={() => onConnect(false)}>
