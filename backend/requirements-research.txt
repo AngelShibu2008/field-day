@@ -1,0 +1,13 @@
+# Optional extras. The app runs without them (STEPS and LambdaMART report "unavailable").
+#
+# macOS needs OpenMP for both. Easiest (no Homebrew), inside your conda env, e.g. `aisc`:
+#   conda install -n aisc -c conda-forge llvm-openmp clang
+#   # LightGBM finds <env>/lib/libomp.dylib automatically:
+#   pip install lightgbm
+#   # pySTEPS compiles C extensions with -fopenmp, which Apple's clang rejects; use conda's clang:
+#   CC=$CONDA_PREFIX/bin/clang CFLAGS="-I$CONDA_PREFIX/include -isysroot $(xcrun --show-sdk-path)" \
+#   LDFLAGS="-L$CONDA_PREFIX/lib -Wl,-rpath,$CONDA_PREFIX/lib -lomp" pip install pysteps
+# Alternatively: `brew install libomp` and plain `pip install lightgbm pysteps`.
+pysteps>=1.10
+lightgbm>=4.3
+scikit-learn>=1.4

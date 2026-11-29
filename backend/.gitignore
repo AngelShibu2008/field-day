@@ -1,0 +1,9 @@
+.env
+*.db
+__pycache__/
+.venv/
+model_artifacts/*
+!model_artifacts/.gitkeep
+.token_key
+data/
+.session_key

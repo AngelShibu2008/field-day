@@ -1,0 +1,16 @@
+# Keep secrets, local data and build output out of Docker images.
+.git
+**/.env
+**/.env.local
+**/.env.*.local
+**/*.db
+**/.token_key
+**/.session_key
+backend/data
+backend/model_artifacts/*
+**/.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+node_modules
+dist

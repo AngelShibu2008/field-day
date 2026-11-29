@@ -1,13 +1,18 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityInfo,
   api,
   ApiError,
   AvailabilityException,
   AvailabilityRule,
+  CalendarStatus,
   Candidate,
+  ChatMessage,
+  ChatReply,
   ExceptionInput,
   Forecast,
   ForecastHour,
+  getToken,
   getUserId,
   Goal,
   GoalInput,
@@ -16,16 +21,22 @@ import {
   Plan,
   PlanSession,
   PreferredConditions,
+  Proposal,
+  setToken,
   setUserId,
+  SyncResult,
   TimeOfDay,
+  Utility,
   WeatherLimits,
 } from "./api";
+import { CompletionPrompt, InsightsScreen, RadarScreen, type InsightsTab } from "./Insights";
+import { CalendarImportPanel, GoalsEditor, ImportedCommitmentCard, PrivacySettings, TodayTimeline } from "./PlanExtras";
 
 const A = "/assets/";
 const RUN_ICON = "a147f.svg";
 const COMMITMENT_ICON = "bbcd9.svg";
 
-type Screen = "signin" | "signup" | "today" | "plan" | "review" | "weather" | "you";
+type Screen = "signin" | "signup" | "today" | "plan" | "review" | "weather" | "you" | "assistant" | "radar" | "insights";
 type Unit = "C" | "F";
 type Prefs = { limits: WeatherLimits; preferred: PreferredConditions };
 type Go = (screen: Screen) => void;
@@ -141,6 +152,14 @@ function outlook(hours: ForecastHour[]) {
   return `${next[0].condition_text} now. Rain likely from about ${hourLabel(wet[0])}.`;
 }
 
+/** Runs that haven't finished yet. */
+function upcomingSessions(plan: Plan | null) {
+  const now = Date.now();
+  return (plan?.sessions ?? [])
+    .filter((session) => Date.parse(session.end) > now)
+    .sort((a, b) => a.start.localeCompare(b.start));
+}
+
 function minutesBetween(startIso: string, endIso: string) {
   return Math.round((Date.parse(endIso) - Date.parse(startIso)) / 60000);
 }
@@ -187,6 +206,9 @@ const DEFAULT_GOAL: GoalInput = {
   sessions_per_week: 3,
   separate_days: true,
   min_gap_minutes: 0,
+  prep_minutes: 0,
+  travel_minutes: 0,
+  max_sessions_per_day: null,
 };
 
 // ── Shared UI ──────────────────────────────────────────────────────────────
@@ -286,15 +308,24 @@ function TopContext({
   );
 }
 
-const navItems = [
-  { id: "today" as const, label: "Today", activeIcon: "e3fc5.svg", icon: "d5b1d.svg" },
-  { id: "plan" as const, label: "Plan", activeIcon: "25a0c.svg", icon: "981e7.svg" },
-  { id: "weather" as const, label: "Weather", activeIcon: "2be1d.svg", icon: "2be1d.svg" },
-  { id: "you" as const, label: "You", activeIcon: "01aad.svg", icon: "4c690.svg" },
+const navItems: { id: Screen; label: string; activeIcon?: string; icon?: string; glyph?: React.ReactNode }[] = [
+  { id: "today", label: "Today", activeIcon: "e3fc5.svg", icon: "d5b1d.svg" },
+  { id: "plan", label: "Plan", activeIcon: "25a0c.svg", icon: "981e7.svg" },
+  { id: "radar", label: "Radar", activeIcon: "2be1d.svg", icon: "2be1d.svg" },
+  {
+    id: "insights",
+    label: "Insights",
+    glyph: (
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+        <path d="M3 16.5h14M5.5 13.5v-4M10 13.5V5M14.5 13.5V8" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  { id: "you", label: "You", activeIcon: "01aad.svg", icon: "4c690.svg" },
 ];
 
 function BottomNav({ screen, go }: { screen: Screen; go: Go }) {
-  const active = screen === "review" ? "plan" : screen;
+  const active = screen === "review" ? "plan" : screen === "weather" ? "radar" : screen;
   return (
     <nav className="bottom-nav" aria-label="Main navigation">
       {navItems.map((item) => (
@@ -305,7 +336,7 @@ function BottomNav({ screen, go }: { screen: Screen; go: Go }) {
           aria-current={active === item.id ? "page" : undefined}
         >
           <span className="nav-icon">
-            <Icon src={active === item.id ? item.activeIcon : item.icon} />
+            {item.glyph ?? <Icon src={(active === item.id ? item.activeIcon : item.icon) ?? ""} />}
           </span>
           {item.label}
         </button>
@@ -416,11 +447,11 @@ function AuthHeader() {
   );
 }
 
-function PasswordInput({ placeholder }: { placeholder: string }) {
+function PasswordInput({ placeholder, name = "password" }: { placeholder: string; name?: string }) {
   const [visible, setVisible] = useState(false);
   return (
     <div className="password-wrap">
-      <input type={visible ? "text" : "password"} placeholder={placeholder} required />
+      <input type={visible ? "text" : "password"} placeholder={placeholder} name={name} required minLength={8} />
       <button
         type="button"
         onClick={() => setVisible(!visible)}
@@ -445,11 +476,12 @@ function AuthDivider({ children }: { children: React.ReactNode }) {
 const socialNotReady = () =>
   window.alert("Social sign-in isn't connected yet. Use your email for now.");
 
-function SignIn({ go, onSignIn }: { go: Go; onSignIn: (email: string) => void }) {
+function SignIn({ go, onSignIn }: { go: Go; onSignIn: (email: string, name?: string, password?: string, isNew?: boolean) => void }) {
   const [email, setEmail] = useState("");
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    onSignIn(email);
+    const password = String(new FormData(event.target as HTMLFormElement).get("password") ?? "");
+    onSignIn(email, undefined, password, false);
   };
   return (
     <main className="auth-screen">
@@ -507,13 +539,14 @@ function SignIn({ go, onSignIn }: { go: Go; onSignIn: (email: string) => void })
   );
 }
 
-function SignUp({ go, onSignIn }: { go: Go; onSignIn: (email: string, name?: string) => void }) {
+function SignUp({ go, onSignIn }: { go: Go; onSignIn: (email: string, name?: string, password?: string, isNew?: boolean) => void }) {
   const [terms, setTerms] = useState(true);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (terms) onSignIn(email, name);
+    const password = String(new FormData(event.target as HTMLFormElement).get("password") ?? "");
+    if (terms) onSignIn(email, name, password, true);
   };
   return (
     <main className="auth-screen signup-screen">
@@ -609,6 +642,7 @@ function WeatherSummary({
 }
 
 function sessionWeatherLine(c: Candidate, unit: Unit) {
+  if (c.provisional) return "Forecast not out yet · we’ll check it closer to the day";
   const w = c.weather;
   return `${w.condition_text ?? "Forecast"} · ${temp(w.temp_c, unit)} · ${Math.round(w.chance_of_rain)}% rain · ${Math.round(w.wind_kph)} kph wind`;
 }
@@ -627,6 +661,7 @@ function Today({
   onGenerate,
   onRefresh,
   onOpenPlan,
+  top,
 }: {
   go: Go;
   location: Location | null;
@@ -639,18 +674,31 @@ function Today({
   onGenerate: () => void;
   onRefresh: () => void;
   onOpenPlan: (plan: Plan) => void;
+  top?: React.ReactNode;
 }) {
   const today = todayIn(location?.timezone);
-  const now = Date.now();
-  const upcoming = (acceptedPlan?.sessions ?? []).filter((s) => Date.parse(s.end) > now);
+  // A plan whose runs have all ended no longer counts as current.
+  const acceptedRuns = upcomingSessions(acceptedPlan);
+  const suggestedRuns = upcomingSessions(pendingPlan);
+  const current = acceptedRuns.length ? acceptedPlan : null;
+  const suggestion = suggestedRuns.length ? pendingPlan : null;
+  const shownPlan = current ?? suggestion;
+  const shownRuns = current ? acceptedRuns : suggestedRuns;
+  const planEnded = acceptedPlan !== null && !current;
   return (
     <>
       <main className="page today-page">
+        {top}
         <header className="app-header">
           <Brand />
-          <button className="icon-button" onClick={() => go("plan")} aria-label="Add plan">
-            <Icon src="13e9c.svg" />
-          </button>
+          <div className="header-actions">
+            <button className="text-button" onClick={() => go("assistant")}>
+              Ask
+            </button>
+            <button className="icon-button" onClick={() => go("plan")} aria-label="Add plan">
+              <Icon src="13e9c.svg" />
+            </button>
+          </div>
         </header>
         <section className="day-heading">
           <p>{longDate(today)}</p>
@@ -663,7 +711,7 @@ function Today({
           <section className="ai-invite">
             <div>
               <Icon src="2c00e.svg" size={17} />
-              <strong>Where do you run?</strong>
+              <strong>Where are you active?</strong>
             </div>
             <p>Pick a location so we can plan around its forecast.</p>
             <LocationSearch onPick={onPickLocation} />
@@ -673,26 +721,40 @@ function Today({
         )}
         <section className="agenda">
           <div className="section-heading">
-            <h2>Your runs</h2>
-            <span>{acceptedPlan ? "Accepted" : "Not planned"}</span>
+            <h2>Your plan</h2>
+            {current ? (
+              <button className="heading-action" onClick={() => onOpenPlan(current)}>
+                Edit plan
+              </button>
+            ) : (
+              <span>{suggestion ? "Suggested · not accepted" : "Not planned"}</span>
+            )}
           </div>
-          {upcoming.length === 0 && (
+          {shownRuns.length === 0 && (
             <div className="empty-agenda">
-              <strong>No runs planned</strong>
-              <span>Set your goal and commitments in the Plan tab.</span>
+              <strong>{planEnded ? "Your last plan has ended" : "Nothing planned yet"}</strong>
+              <span>
+                {location && goal
+                  ? "Press Find my best schedule to get suggested times for the next few days."
+                  : "Set your location and activities to get suggested times."}
+              </span>
             </div>
           )}
-          {acceptedPlan &&
-            upcoming.map((session) => {
+          {shownPlan &&
+            shownRuns.map((session) => {
               const warn = !session.eligible;
               return (
-                <button className="agenda-item" key={session.id} onClick={() => onOpenPlan(acceptedPlan)}>
+                <button
+                  className={`agenda-item ${current ? "" : "suggested"}`}
+                  key={session.id}
+                  onClick={() => onOpenPlan(shownPlan)}
+                >
                   <span className="activity-symbol">
                     <Icon src={RUN_ICON} />
                   </span>
                   <span className="agenda-copy">
                     <strong>
-                      {dayLabel(session.start.slice(0, 10), today)} run{session.locked ? " · Locked" : ""}
+                      {dayLabel(session.start.slice(0, 10), today)} · {session.activity_label ?? "Session"}{session.locked ? " · Locked" : ""}
                     </strong>
                     <span>
                       {timeRange(session.start, session.end)} ·{" "}
@@ -709,32 +771,43 @@ function Today({
               );
             })}
         </section>
-        {location && goal && pendingPlan && (
+        {location && goal && suggestion && (
           <section className="ai-invite">
             <div>
               <Icon src="2c00e.svg" size={17} />
-              <strong>A suggested plan is waiting</strong>
+              <strong>
+                {current ? "A suggested update is waiting" : "Your suggested times are ready"}
+              </strong>
             </div>
-            <p>Review the proposed run times before anything changes.</p>
-            <PrimaryButton icon="8197c.svg" onClick={() => onOpenPlan(pendingPlan)}>
-              Review suggested plan
+            <p>
+              {current
+                ? "Review the proposed changes before anything moves."
+                : "Review them, swap any time you don’t like, then accept to add them to your plan."}
+            </p>
+            <PrimaryButton icon="8197c.svg" onClick={() => onOpenPlan(suggestion)}>
+              Review and accept
             </PrimaryButton>
           </section>
         )}
-        {location && goal && !pendingPlan && (
+        {location && goal && !suggestion && (
           <section className="ai-invite">
             <div>
               <Icon src="2c00e.svg" size={17} />
-              <strong>{acceptedPlan ? "Weather changes. Your plan can too." : "Plan your runs"}</strong>
+              <strong>{current ? "Weather changes. Your plan can too." : "Plan your week"}</strong>
             </div>
             <p>
-              {acceptedPlan
+              {current
                 ? "Check the latest forecast and review any suggested moves."
-                : `${goal.sessions_per_week} × ${goal.duration_minutes}-minute runs, fitted around your commitments and the forecast.`}
+                : "Your activities, fitted around your commitments and the forecast."}
             </p>
-            <PrimaryButton icon="8197c.svg" onClick={acceptedPlan ? onRefresh : onGenerate}>
-              {acceptedPlan ? "Check latest forecast" : "Find my best schedule"}
+            <PrimaryButton icon="8197c.svg" onClick={current ? onRefresh : onGenerate}>
+              {current ? "Check latest forecast" : "Find my best schedule"}
             </PrimaryButton>
+            {current && (
+              <button className="text-button invite-secondary" onClick={() => onOpenPlan(current)}>
+                Edit plan
+              </button>
+            )}
           </section>
         )}
       </main>
@@ -822,7 +895,7 @@ function Weather({
                     prefs.preferred.ideal_temp_min_c,
                     prefs.preferred.ideal_temp_max_c,
                     unit,
-                  )} and you skip runs above ${prefs.limits.max_rain_chance}% rain.`}
+                  )} and you skip sessions above ${prefs.limits.max_rain_chance}% rain.`}
               </p>
             </div>
           </section>
@@ -860,11 +933,11 @@ function Weather({
         <section className="weather-plan-note">
           <Icon src="2c00e.svg" size={18} />
           <div>
-            <strong>Next run · Alerts {forecastAlerts ? "on" : "off"}</strong>
+            <strong>Next session · Alerts {forecastAlerts ? "on" : "off"}</strong>
             <p>
               {nextRun
                 ? `${dayLabel(nextRun.start.slice(0, 10), today)} ${timeRange(nextRun.start, nextRun.end)} · ${Math.round(nextRun.weather.chance_of_rain)}% rain`
-                : "No runs planned yet"}
+                : "Nothing planned yet"}
             </p>
           </div>
           <button onClick={() => go("plan")}>View plan</button>
@@ -875,57 +948,7 @@ function Weather({
   );
 }
 
-// ── Plan: running goal + commitments (user flow steps 2–3) ─────────────────
-
-function GoalCard({ goal, onChange }: { goal: Goal; onChange: (patch: Partial<GoalInput>) => void }) {
-  return (
-    <article className="activity-card goal-card">
-      <div className="activity-title">
-        <Icon src={RUN_ICON} size={18} />
-        <strong>Running goal</strong>
-      </div>
-      <div className="time-grid">
-        <label>
-          SESSIONS PER WEEK
-          <select
-            value={goal.sessions_per_week}
-            onChange={(e) => onChange({ sessions_per_week: Number(e.target.value) })}
-          >
-            {[1, 2, 3, 4, 5, 6, 7].map((n) => (
-              <option key={n} value={n}>
-                {n} {n === 1 ? "run" : "runs"}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          DURATION
-          <select
-            value={goal.duration_minutes}
-            onChange={(e) => onChange({ duration_minutes: Number(e.target.value) })}
-          >
-            {[20, 30, 45, 60, 90].map((n) => (
-              <option key={n} value={n}>
-                {n} min
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="activity-settings">
-        <span className="activity-type">Outdoors</span>
-        <div>
-          Separate days
-          <Toggle
-            checked={goal.separate_days}
-            onChange={(value) => onChange({ separate_days: value })}
-            label="Run on separate days"
-          />
-        </div>
-      </div>
-    </article>
-  );
-}
+// ── Plan: activities + commitments (user flow steps 2–3) ────────────────────
 
 function CommitmentCard({
   commitment,
@@ -1041,14 +1064,14 @@ function CommitmentCard({
           </label>
           <label>
             BLOCKS
-            <input readOnly value="Runs" />
+            <input readOnly value="All activities" />
           </label>
         </div>
       )}
       {confirming ? (
         <div className="delete-confirm" role="group" aria-label={`Confirm deleting ${name}`}>
           <p>
-            Delete <strong>{name}</strong>? Runs can be scheduled in this time again.
+            Delete <strong>{name}</strong>? Activities can be scheduled in this time again.
           </p>
           <div>
             <button type="button" onClick={() => setConfirming(false)} disabled={deleting} autoFocus>
@@ -1083,9 +1106,16 @@ function PlanScreen({
   forecast,
   unit,
   goal,
+  goals,
+  catalog,
+  locations,
+  onUpdateGoal,
+  onCreateGoal,
+  onArchiveGoal,
+  calendarPanel,
+  onToggleExcluded,
   commitments,
   newCommitmentId,
-  onGoalChange,
   onAddCommitment,
   onSaveCommitment,
   onDeleteCommitment,
@@ -1096,6 +1126,14 @@ function PlanScreen({
   forecast: Forecast | null;
   unit: Unit;
   goal: Goal | null;
+  goals: Goal[];
+  catalog: ActivityInfo[];
+  locations: Location[];
+  onUpdateGoal: (id: number, patch: Partial<GoalInput>) => void;
+  onCreateGoal: (body: GoalInput) => Promise<void>;
+  onArchiveGoal: (id: number) => Promise<void>;
+  calendarPanel: React.ReactNode;
+  onToggleExcluded: (id: number, excluded: boolean) => void;
   commitments: AvailabilityException[];
   newCommitmentId: number | null;
   onGoalChange: (patch: Partial<GoalInput>) => void;
@@ -1108,6 +1146,8 @@ function PlanScreen({
   const visible = commitments
     .filter((c) => c.kind === "blocked" && c.date >= today)
     .sort((a, b) => (a.date + a.start_local).localeCompare(b.date + b.start_local));
+  const manual = visible.filter((c) => (c.source ?? "manual") === "manual");
+  const imported = visible.filter((c) => (c.source ?? "manual") !== "manual");
   return (
     <>
       <main className="page plan-page">
@@ -1122,12 +1162,18 @@ function PlanScreen({
         />
         <section className="page-intro">
           <h1>What’s in your week?</h1>
-          <p>Set your running goal and add classes or other commitments. Runs are fitted around them.</p>
+          <p>Choose your activities and add classes or other commitments. Every activity is fitted around them, together.</p>
         </section>
         <WeatherSummary forecast={forecast} unit={unit} />
+        <h2 className="plan-section-title">Activities</h2>
+        <GoalsEditor goals={goals} catalog={catalog} locations={locations} onUpdate={onUpdateGoal} onCreate={onCreateGoal} onArchive={onArchiveGoal} />
+        <h2 className="plan-section-title">Commitments</h2>
+        {calendarPanel}
         <section className="activity-list">
-          {goal && <GoalCard goal={goal} onChange={onGoalChange} />}
-          {visible.map((c) => (
+          {imported.map((c) => (
+            <ImportedCommitmentCard key={c.id} c={c} onToggle={(ex) => onToggleExcluded(c.id, ex)} />
+          ))}
+          {manual.map((c) => (
             <CommitmentCard
               key={c.id}
               commitment={c}
@@ -1140,7 +1186,7 @@ function PlanScreen({
           {visible.length === 0 && (
             <div className="empty-agenda">
               <strong>No commitments</strong>
-              <span>Add classes, work or practice so runs aren’t scheduled during them.</span>
+              <span>Add classes, work or practice, or import your Google Calendar, so nothing is scheduled during them.</span>
             </div>
           )}
         </section>
@@ -1149,7 +1195,7 @@ function PlanScreen({
         </button>
         <div className="schedule-action">
           <PrimaryButton icon="2f5d2.svg" onClick={onGenerate} disabled={!location || !goal}>
-            Find my best schedule
+            {goals.length > 1 ? `Plan all ${goals.length} activities` : "Find my best schedule"}
           </PrimaryButton>
           <small>
             {location
@@ -1165,37 +1211,177 @@ function PlanScreen({
 
 // ── Review (user flow steps 6–8) ───────────────────────────────────────────
 
+/** Can `c` sit alongside `others` under the goal's gap and separate-day rules? */
+/** Rules of the goal a window belongs to (multi-activity plans carry one entry per goal). */
+function goalRules(plan: Plan, goalId: number | null | undefined) {
+  const g = plan.goals?.find((x) => x.id === (goalId ?? plan.goal.id));
+  return g ?? { ...plan.goal, max_sessions_per_day: plan.goal.separate_days ? 1 : null };
+}
+
+/** Can `c` sit alongside `others`? No overlap with anything; recovery and one-per-day only within
+ * the same activity (the server re-checks every edit, including buffers). */
+function fitsWith(c: Candidate, others: (Candidate & { goal_id?: number | null })[], plan: Plan) {
+  const g = goalRules(plan, c.goal_id);
+  const gap = (g.min_gap_minutes ?? 0) * 60000;
+  const start = Date.parse(c.start);
+  const end = Date.parse(c.end);
+  return others.every((o) => {
+    const oStart = Date.parse(o.start);
+    const oEnd = Date.parse(o.end);
+    if (start < oEnd && oStart < end) return false;
+    const sameGoal = (o.goal_id ?? plan.goal.id) === (c.goal_id ?? plan.goal.id);
+    if (!sameGoal) return true;
+    if (start < oEnd + gap && oStart < end + gap) return false;
+    return !(g.separate_days && c.start.slice(0, 10) === o.start.slice(0, 10));
+  });
+}
+
+function planTarget(plan: Plan) {
+  return plan.goals?.length ? plan.goals.reduce((n, g) => n + g.sessions_per_week, 0) : plan.goal.sessions_per_week;
+}
+
+function TimePicker({
+  title,
+  options,
+  today,
+  unit,
+  onPick,
+  onCancel,
+}: {
+  title: string;
+  options: Candidate[] | null;
+  today: string;
+  unit: Unit;
+  onPick: (candidateId: number) => void;
+  onCancel: () => void;
+}) {
+  const byDay = new Map<string, Candidate[]>();
+  for (const c of options ?? []) {
+    const day = c.start.slice(0, 10);
+    byDay.set(day, [...(byDay.get(day) ?? []), c]);
+  }
+  return (
+    <div className="time-picker" role="group" aria-label={title}>
+      <div className="time-picker-head">
+        <strong>{title}</strong>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+      {options === null && <small>Loading times…</small>}
+      {options !== null && options.length === 0 && (
+        <small>No other times fit your availability, weather limits and other sessions.</small>
+      )}
+      {[...byDay.entries()].map(([day, slots]) => (
+        <div className="time-picker-day" key={day}>
+          <span>{dayLabel(day, today)}</span>
+          <div>
+            {slots.map((c) => (
+              <button
+                type="button"
+                key={c.id}
+                onClick={() => onPick(c.id)}
+                title={sessionWeatherLine(c, unit)}
+              >
+                <strong>{clock(isoClock(c.start).hour, isoClock(c.start).minute)}</strong>
+                <small>
+                  {c.provisional
+                    ? "no forecast yet"
+                    : `${temp(c.weather.temp_c, unit)} · ${Math.round(c.weather.chance_of_rain)}%`}
+                </small>
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Exact utility contributions (they add up to the score). */
+function WhyThisTime({ utility }: { utility: Utility }) {
+  const parts = [...utility.components].filter((c) => c.weight > 0).sort((a, b) => b.contribution - a.contribution);
+  const max = Math.max(...parts.map((c) => c.contribution), 0.0001);
+  return (
+    <div className="why-breakdown">
+      <div className="why-head">
+        <strong>Score {utility.total.toFixed(2)}</strong>
+        <span>
+          {utility.confidence < 1
+            ? `× ${utility.confidence} because the forecast isn’t out yet`
+            : "sum of the factors below"}
+        </span>
+      </div>
+      {parts.map((c) => (
+        <div className="why-row" key={c.name}>
+          <span>{c.label}</span>
+          <div className="why-bar" aria-hidden="true">
+            <i style={{ width: `${(c.contribution / max) * 100}%` }} className={c.known ? "" : "unknown"} />
+          </div>
+          <b>{c.known ? `+${c.contribution.toFixed(2)}` : "unknown"}</b>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function SessionCard({
   session,
   index,
-  plan,
   today,
   unit,
+  editable,
+  timeOptions,
   onSwap,
   onLock,
+  onRemove,
   onFeedback,
 }: {
   session: PlanSession;
   index: number;
-  plan: Plan;
   today: string;
   unit: Unit;
-  onSwap: (sessionId: number, candidateId: number) => void;
+  editable: boolean;
+  timeOptions: () => Candidate[] | null;
+  onSwap: (sessionId: number, candidateId: number) => Promise<boolean>;
   onLock: (sessionId: number, locked: boolean) => void;
+  onRemove: (sessionId: number) => Promise<boolean>;
   onFeedback: (candidateId: number, rating: number) => void;
 }) {
   const [rated, setRated] = useState<number | null>(null);
-  const editable = plan.status !== "superseded";
+  const [mode, setMode] = useState<"view" | "picking" | "removing">("view");
+  const [saving, setSaving] = useState(false);
+  const started = Date.parse(session.start) <= Date.now();
+  const canEdit = editable && !started;
+
   const rate = (rating: number) => {
     setRated(rating);
     onFeedback(session.candidate_id, rating);
   };
+  const pick = async (candidateId: number) => {
+    setSaving(true);
+    if (await onSwap(session.id, candidateId)) setMode("view");
+    setSaving(false);
+  };
+  const remove = async () => {
+    setSaving(true);
+    if (!(await onRemove(session.id))) {
+      setSaving(false);
+      setMode("view");
+    }
+  };
+
   return (
-    <article className="change-card">
+    <article className={`change-card ${mode === "removing" ? "confirming" : ""}`} aria-busy={saving}>
       <div className="change-heading">
         <Icon src={RUN_ICON} size={18} />
-        <strong>Run {index + 1}</strong>
-        <span>{minutesBetween(session.start, session.end)} min</span>
+        <strong>
+          {session.activity_label ?? "Session"} {index + 1}
+        </strong>
+        <span>
+          {session.locked ? "Locked · " : ""}
+          {minutesBetween(session.start, session.end)} min
+        </span>
       </div>
       <div className="after">
         <span>{dayLabel(session.start.slice(0, 10), today)}</span>
@@ -1206,28 +1392,67 @@ function SessionCard({
         <span>{sessionWeatherLine(session, unit)}</span>
       </div>
       {session.explanation && <p>{session.explanation}</p>}
+      {session.utility && (
+        <details className="why-details">
+          <summary>Why this time?</summary>
+          <WhyThisTime utility={session.utility} />
+        </details>
+      )}
       {!session.eligible && session.violations.length > 0 && (
         <p className="warning">Outside your limits: {session.violations.join("; ")}</p>
       )}
-      {editable && session.alternatives.length > 0 && (
+      {started && editable && <p>This session has started, so its time can’t be changed.</p>}
+
+      {canEdit && mode === "view" && session.alternatives.length > 0 && (
         <div className="alt-times">
-          <span>Other times</span>
+          <span>Quick picks</span>
           {session.alternatives.map((alt) => (
-            <button
-              key={alt.id}
-              onClick={() => onSwap(session.id, alt.id)}
-              title={sessionWeatherLine(alt, unit)}
-            >
+            <button key={alt.id} onClick={() => pick(alt.id)} title={sessionWeatherLine(alt, unit)}>
               {dayLabel(alt.start.slice(0, 10), today)} {clock(isoClock(alt.start).hour, isoClock(alt.start).minute)}
             </button>
           ))}
         </div>
       )}
-      {editable && (
+
+      {canEdit && mode === "picking" && (
+        <TimePicker
+          title={`Move session ${index + 1} to…`}
+          options={timeOptions()}
+          today={today}
+          unit={unit}
+          onPick={pick}
+          onCancel={() => setMode("view")}
+        />
+      )}
+
+      {canEdit && mode === "removing" && (
+        <div className="delete-confirm" role="group" aria-label={`Confirm removing session ${index + 1}`}>
+          <p>
+            Remove the <strong>{dayLabel(session.start.slice(0, 10), today)} {timeRange(session.start, session.end)}</strong>{" "}
+            session? You can add another with Add a session.
+          </p>
+          <div>
+            <button type="button" onClick={() => setMode("view")} disabled={saving} autoFocus>
+              Cancel
+            </button>
+            <button type="button" className="danger" onClick={remove} disabled={saving}>
+              {saving ? "Removing…" : "Remove"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {canEdit && mode === "view" && (
         <div className="session-actions">
-          <button className={session.locked ? "on" : ""} onClick={() => onLock(session.id, !session.locked)}>
-            {session.locked ? "Locked · keeps this time" : "Lock this time"}
-          </button>
+          <div>
+            <button onClick={() => setMode("picking")}>Change time</button>
+            <button className={session.locked ? "on" : ""} onClick={() => onLock(session.id, !session.locked)}>
+              {session.locked ? "Locked" : "Lock"}
+            </button>
+            <button className="remove" onClick={() => setMode("removing")}>
+              Remove
+            </button>
+          </div>
           <div>
             <button className={rated === 4 ? "on" : ""} onClick={() => rate(4)}>
               Good time
@@ -1250,17 +1475,40 @@ function Review({
   onAccept,
   onSwap,
   onLock,
+  onAdd,
+  onRemove,
   onFeedback,
+  calendarExport,
 }: {
   go: Go;
   plan: Plan | null;
   unit: Unit;
   busy: boolean;
   onAccept: () => void;
-  onSwap: (sessionId: number, candidateId: number) => void;
+  onSwap: (sessionId: number, candidateId: number) => Promise<boolean>;
   onLock: (sessionId: number, locked: boolean) => void;
+  onAdd: (planId: number, candidateId: number) => Promise<boolean>;
+  onRemove: (sessionId: number) => Promise<boolean>;
   onFeedback: (candidateId: number, rating: number) => void;
+  calendarExport?: React.ReactNode;
 }) {
+  // Every window the planner considered, loaded once per plan for the time picker.
+  const [windows, setWindows] = useState<{ planId: number; list: Candidate[] } | null>(null);
+  const [adding, setAdding] = useState(false);
+  const planId = plan?.id ?? null;
+  useEffect(() => {
+    if (planId === null) return;
+    let cancelled = false;
+    api
+      .plan(planId, true)
+      .then((full) => !cancelled && setWindows({ planId, list: full.candidates ?? [] }))
+      .catch(() => !cancelled && setWindows({ planId, list: [] }));
+    return () => {
+      cancelled = true;
+    };
+  }, [planId]);
+  useEffect(() => setAdding(false), [planId]);
+
   if (!plan) {
     return (
       <>
@@ -1279,31 +1527,67 @@ function Review({
   const sessions = [...plan.sessions].sort((a, b) => a.start.localeCompare(b.start));
   const totalMinutes = sessions.reduce((t, s) => t + minutesBetween(s.start, s.end), 0);
   const pending = plan.status === "draft" || plan.status === "proposed";
+  const accepted = plan.status === "accepted";
+  const editable = plan.status !== "superseded";
   const changes = (plan.changes ?? []).filter((c) => c.type !== "unchanged");
   const statusLabel = {
     draft: "Suggested plan · Not applied",
     proposed: "Forecast update · Not applied",
-    accepted: "Your accepted plan",
+    accepted: "Your accepted plan · Editable",
     superseded: "Older version",
   }[plan.status];
+
+  /** Open, eligible windows that fit next to every session except `exceptSessionId`. Moves stay
+   * within the same activity; adding offers activities that are below their weekly target. */
+  const openTimes = (exceptSessionId?: number): Candidate[] | null => {
+    if (!windows || windows.planId !== plan.id) return null;
+    const keep = sessions.filter((s) => s.id !== exceptSessionId);
+    const taken = new Set(sessions.map((s) => s.candidate_id));
+    const moving = sessions.find((s) => s.id === exceptSessionId);
+    const now = Date.now();
+    const below = (gid: number | null | undefined) =>
+      sessions.filter((s) => (s.goal_id ?? plan.goal.id) === (gid ?? plan.goal.id)).length < goalRules(plan, gid).sessions_per_week;
+    return windows.list
+      .filter((c) => c.eligible && !taken.has(c.id) && Date.parse(c.start) > now)
+      .filter((c) => (moving ? (c.goal_id ?? plan.goal.id) === (moving.goal_id ?? plan.goal.id) : below(c.goal_id)))
+      .filter((c) => fitsWith(c, keep, plan))
+      .sort((a, b) => a.start.localeCompare(b.start));
+  };
+  const canAdd = editable && sessions.length < planTarget(plan);
+  const exportCalendar = async () => {
+    try {
+      const blob = await api.exportIcs(plan.id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `fieldday-plan-${plan.id}.ics`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : "Calendar export failed");
+    }
+  };
 
   return (
     <>
       <main className="page review-page">
         <TopContext
           title={`${plan.location.name} · ${formatDate(plan.range.start, { month: "short", day: "numeric" })}–${formatDate(plan.range.end, { month: "short", day: "numeric" })}`}
-          onBack={() => go("plan")}
+          onBack={() => go(accepted ? "today" : "plan")}
           action={<span />}
         />
         <section className="review-intro">
           <span>{statusLabel}</span>
-          <h1>{plan.status === "proposed" ? "The forecast moved." : "Let the weather lead."}</h1>
+          <h1>
+            {plan.status === "proposed" ? "The forecast moved." : accepted ? "Your plan." : "Let the weather lead."}
+          </h1>
           <p>
-            {sessions.length} of {plan.goal.sessions_per_week} runs scheduled · {plan.stats.eligible} of{" "}
-            {plan.stats.candidates} open windows fit your weather limits.
+            {accepted
+              ? "Change a session’s time, remove one or add one. Changes save right away, and times you pick stay put when the forecast updates."
+              : `${sessions.length} of ${planTarget(plan)} sessions scheduled · ${plan.stats.eligible} of ${plan.stats.candidates} open windows fit your weather limits.`}
           </p>
         </section>
-        {plan.notes && (
+        {plan.notes && !accepted && (
           <div className="empty-agenda">
             <span>{plan.notes}</span>
           </div>
@@ -1313,7 +1597,7 @@ function Review({
             {changes.length === 0 ? (
               <div className="validation">
                 <Icon src="8cc39.svg" size={16} />
-                No changes needed · your runs still fit the latest forecast
+                No changes needed · your sessions still fit the latest forecast
               </div>
             ) : (
               changes.map((change, i) => (
@@ -1321,7 +1605,7 @@ function Review({
                   <div className="change-heading">
                     <Icon src={RUN_ICON} size={18} />
                     <strong>
-                      {change.type === "moved" ? "Moved run" : change.type === "added" ? "Added run" : "Dropped run"}
+                      {change.type === "moved" ? "Moved session" : change.type === "added" ? "Added session" : "Dropped session"}
                     </strong>
                   </div>
                   {change.before && (
@@ -1354,24 +1638,49 @@ function Review({
               key={session.id}
               session={session}
               index={index}
-              plan={plan}
               today={today}
               unit={unit}
+              editable={editable}
+              timeOptions={() => openTimes(session.id)}
               onSwap={onSwap}
               onLock={onLock}
+              onRemove={onRemove}
               onFeedback={onFeedback}
             />
           ))}
+          {canAdd &&
+            (adding ? (
+              <article className="change-card">
+                <TimePicker
+                  title="Add a session at…"
+                  options={openTimes()}
+                  today={today}
+                  unit={unit}
+                  onPick={async (candidateId) => {
+                    if (await onAdd(plan.id, candidateId)) setAdding(false);
+                  }}
+                  onCancel={() => setAdding(false)}
+                />
+              </article>
+            ) : (
+              <button className="add-activity" onClick={() => setAdding(true)}>
+                <span>＋</span>Add a session ({sessions.length} of {planTarget(plan)} this week)
+              </button>
+            ))}
         </section>
         {sessions.length > 0 ? (
           <div className="validation">
             <Icon src="8cc39.svg" size={16} />
-            No overlaps · {sessions.length} {sessions.length === 1 ? "run" : "runs"} · {totalMinutes} minutes
+            No overlaps · {sessions.length} {sessions.length === 1 ? "session" : "sessions"} · {totalMinutes} minutes
           </div>
         ) : (
           <div className="empty-agenda">
-            <strong>No run times fit</strong>
-            <span>Try widening your planning hours or loosening your weather limits.</span>
+            <strong>{accepted ? "No sessions in this plan" : "No times fit"}</strong>
+            <span>
+              {accepted
+                ? "Use Add a session to pick a time."
+                : "Try widening your planning hours or loosening your weather limits."}
+            </span>
           </div>
         )}
         <section className="approval">
@@ -1382,10 +1691,12 @@ function Review({
           )}
           <div>
             <button onClick={() => go("plan")}>Adjust goal</button>
-            <button onClick={() => go("today")}>{pending ? "Keep current plan" : "Back to today"}</button>
+            {sessions.length > 0 && <button onClick={exportCalendar}>Add to calendar (.ics)</button>}
+            <button onClick={() => go("today")}>{pending ? "Decide later" : "Back to today"}</button>
           </div>
+          {calendarExport}
           <small>
-            {pending ? "Your saved plan won’t change until you accept." : "Lock a run to keep it when the forecast updates."}
+            {pending ? "Your saved plan won’t change until you accept." : "Lock a session to keep it when the forecast updates."}
           </small>
         </section>
       </main>
@@ -1423,6 +1734,8 @@ type PreferenceDraft = {
   preferredTime: TimeOfDay | "any";
   daylight: boolean;
   gap: number;
+  prep: number;
+  travel: number;
   planningHours: string;
 };
 
@@ -1443,6 +1756,8 @@ function You({
   rules,
   onSave,
   onSignOut,
+  calendar,
+  privacy,
 }: {
   go: Go;
   displayName: string;
@@ -1460,6 +1775,8 @@ function You({
   rules: AvailabilityRule[];
   onSave: (draft: PreferenceDraft) => Promise<boolean>;
   onSignOut: () => void;
+  calendar: React.ReactNode;
+  privacy?: React.ReactNode;
 }) {
   const initial = useMemo<PreferenceDraft>(
     () => ({
@@ -1469,6 +1786,8 @@ function You({
       preferredTime: prefs?.preferred.preferred_times[0] ?? "any",
       daylight: prefs?.limits.require_daylight ?? true,
       gap: goal?.min_gap_minutes ?? 0,
+      prep: goal?.prep_minutes ?? 0,
+      travel: goal?.travel_minutes ?? 0,
       planningHours: hoursFromRules(rules),
     }),
     [prefs, goal, rules],
@@ -1505,7 +1824,7 @@ function You({
         </section>
         <section className="settings-section">
           <h2>Home base</h2>
-          <Setting title="Location" subtitle="Used for your forecast and run plans">
+          <Setting title="Location" subtitle="Used for your forecast and plans">
             {locations.length > 0 && (
               <select
                 className="setting-select"
@@ -1542,7 +1861,7 @@ function You({
             <Icon src="fa37e.svg" size={18} />
             Your kind of weather
           </h2>
-          <Setting title="Skip runs when rain is above">
+          <Setting title="Skip sessions when rain is above">
             <select
               className="setting-select"
               value={draft.rain}
@@ -1556,7 +1875,7 @@ function You({
               ))}
             </select>
           </Setting>
-          <Setting title="Skip runs when wind is above">
+          <Setting title="Skip sessions when wind is above">
             <select
               className="setting-select"
               value={draft.wind}
@@ -1587,7 +1906,7 @@ function You({
               })}
             </select>
           </Setting>
-          <Setting title="Favorite time to run" subtitle="Preferred, not required">
+          <Setting title="Favorite time of day" subtitle="Preferred, not required">
             <select
               className="setting-select"
               value={draft.preferredTime}
@@ -1610,7 +1929,7 @@ function You({
         </section>
         <section className="settings-section">
           <h2>A little room to move</h2>
-          <Setting title="Planning hours" subtitle="When runs can be scheduled, every day">
+          <Setting title="Planning hours" subtitle="When activities can be scheduled, every day">
             <select
               className="setting-select"
               value={draft.planningHours}
@@ -1623,12 +1942,40 @@ function You({
               ))}
             </select>
           </Setting>
-          <Setting title="Time between runs">
+          <Setting title="Getting ready" subtitle="Time before you head out">
+            <select
+              className="setting-select"
+              value={draft.prep}
+              onChange={(event) => update({ prep: Number(event.target.value) })}
+              aria-label="Getting ready time"
+            >
+              {[0, 5, 10, 15, 30].map((v) => (
+                <option key={v} value={v}>
+                  {v === 0 ? "None" : `${v} minutes`}
+                </option>
+              ))}
+            </select>
+          </Setting>
+          <Setting title="Travel time" subtitle="Each way, to your activity">
+            <select
+              className="setting-select"
+              value={draft.travel}
+              onChange={(event) => update({ travel: Number(event.target.value) })}
+              aria-label="Travel time each way"
+            >
+              {[0, 5, 10, 15, 20, 30, 45].map((v) => (
+                <option key={v} value={v}>
+                  {v === 0 ? "None" : `${v} minutes`}
+                </option>
+              ))}
+            </select>
+          </Setting>
+          <Setting title="Recovery between sessions" subtitle="For your first activity; set others on the Plan tab">
             <select
               className="setting-select"
               value={draft.gap}
               onChange={(event) => update({ gap: Number(event.target.value) })}
-              aria-label="Time between runs"
+              aria-label="Recovery between sessions"
             >
               {[0, 60, 240, 720].map((v) => (
                 <option key={v} value={v}>
@@ -1649,12 +1996,308 @@ function You({
             {location ? "Fieldday always asks before changing your schedule." : "Add a location to save weather preferences."}
           </small>
         </div>
+        {calendar}
+        {privacy}
         <div className="account-actions">
-          <button onClick={() => window.alert("Calendar sync is coming soon.")}>Connected calendars</button>
+          <button onClick={() => go("assistant")}>Ask the assistant</button>
           <button onClick={onSignOut}>Sign out</button>
         </div>
       </main>
       <BottomNav screen="you" go={go} />
+    </>
+  );
+}
+
+// ── Google Calendar settings ───────────────────────────────────────────────
+
+function CalendarSettings({
+  status,
+  onConnect,
+  onSync,
+  onDisconnect,
+}: {
+  status: CalendarStatus | null;
+  onConnect: (write: boolean) => void;
+  onSync: () => void;
+  onDisconnect: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  if (!status) return null;
+  const lastSync = status.last_sync_at
+    ? new Date(status.last_sync_at).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit" })
+    : "never";
+  return (
+    <section className="settings-section">
+      <h2>Google Calendar</h2>
+      {!status.configured ? (
+        <Setting title="Not available" subtitle="The server has no Google OAuth client configured. Manual availability and .ics export still work." />
+      ) : !status.connected ? (
+        <Setting title="Not connected" subtitle="Fieldday reads only when you're busy, never event details.">
+          <button className="text-button" onClick={() => onConnect(false)}>
+            Connect
+          </button>
+        </Setting>
+      ) : (
+        <>
+          <Setting
+            title={status.status === "reauth_required" ? "Reconnect needed" : "Connected"}
+            subtitle={
+              status.status === "reauth_required"
+                ? "Google access expired or was revoked."
+                : `Busy times last synced: ${lastSync}${status.last_error ? ` · ${status.last_error}` : ""}`
+            }
+          >
+            {status.status === "reauth_required" ? (
+              <button className="text-button" onClick={() => onConnect(status.can_write_events)}>
+                Reconnect
+              </button>
+            ) : (
+              <button className="text-button" onClick={onSync}>
+                Sync now
+              </button>
+            )}
+          </Setting>
+          <Setting
+            title="Add sessions to your calendar"
+            subtitle={status.can_write_events ? "Allowed. Fieldday only edits events it created." : "Needs one more permission from Google."}
+          >
+            {!status.can_write_events && (
+              <button className="text-button" onClick={() => onConnect(true)}>
+                Allow
+              </button>
+            )}
+          </Setting>
+          {confirming ? (
+            <div className="delete-confirm" role="group" aria-label="Confirm disconnecting Google Calendar">
+              <p>Disconnect Google Calendar? Fieldday deletes its stored access and busy times.</p>
+              <div>
+                <button type="button" onClick={() => setConfirming(false)} autoFocus>
+                  Cancel
+                </button>
+                <button type="button" className="danger" onClick={onDisconnect}>
+                  Disconnect
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button className="text-button calendar-disconnect" onClick={() => setConfirming(true)}>
+              Disconnect Google Calendar
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function GoogleCalendarExport({
+  plan,
+  status,
+  onConnect,
+  onAdd,
+}: {
+  plan: Plan;
+  status: CalendarStatus | null;
+  onConnect: (write: boolean) => void;
+  onAdd: (sessionIds: number[]) => Promise<void>;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [working, setWorking] = useState(false);
+  if (!status?.configured || !status.connected || plan.status !== "accepted") return null;
+  const already = new Set(status.app_events.filter((e) => e.status === "active").map((e) => e.session_id));
+  const upcoming = upcomingSessions(plan).filter((s) => !already.has(s.id));
+  if (!status.can_write_events) {
+    return (
+      <button className="text-button" onClick={() => onConnect(true)}>
+        Allow adding sessions to Google Calendar
+      </button>
+    );
+  }
+  if (upcoming.length === 0) return <small className="gcal-note">Your upcoming sessions are in Google Calendar.</small>;
+  return confirming ? (
+    <div className="delete-confirm gcal-confirm" role="group" aria-label="Confirm adding sessions to Google Calendar">
+      <p>
+        Add {upcoming.length} {upcoming.length === 1 ? "session" : "sessions"} to your Google Calendar?
+      </p>
+      <div>
+        <button type="button" onClick={() => setConfirming(false)} disabled={working} autoFocus>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="danger"
+          disabled={working}
+          onClick={async () => {
+            setWorking(true);
+            await onAdd(upcoming.map((s) => s.id));
+            setWorking(false);
+            setConfirming(false);
+          }}
+        >
+          {working ? "Adding…" : "Add"}
+        </button>
+      </div>
+    </div>
+  ) : (
+    <button className="text-button" onClick={() => setConfirming(true)}>
+      Add {upcoming.length} {upcoming.length === 1 ? "session" : "sessions"} to Google Calendar
+    </button>
+  );
+}
+
+// ── Assistant ──────────────────────────────────────────────────────────────
+
+const ASSISTANT_SUGGESTIONS = [
+  "Plan two tennis sessions and three runs this week.",
+  "Will it rain during my next session?",
+  "Why did you pick these times?",
+  "Move my next session to a warmer time.",
+];
+
+type ChatEntry = { role: "user" | "model"; text: string; reply?: ChatReply };
+
+const TOOL_LABELS: Record<string, string> = {
+  get_weather_forecast: "forecast",
+  get_radar_nowcast: "radar",
+  get_weather_alerts: "weather alerts",
+  get_user_preferences: "your preferences",
+  get_calendar_availability: "your availability",
+  get_exercise_goals: "your goals",
+  generate_candidates: "open windows",
+  rank_candidates: "ranking",
+  optimize_schedule: "optimizer",
+  evaluate_schedule_risk: "risk check",
+  generate_alternative_schedules: "alternatives",
+  explain_recommendation: "explanation",
+  propose_schedule_change: "proposal",
+  record_user_feedback: "feedback",
+};
+
+function ProposalCard({ proposal, onDecide }: { proposal: Proposal; onDecide: (id: number, confirm: boolean) => Promise<Proposal | undefined> }) {
+  const [current, setCurrent] = useState(proposal);
+  const [working, setWorking] = useState(false);
+  const decide = async (confirm: boolean) => {
+    setWorking(true);
+    const updated = await onDecide(current.id, confirm);
+    if (updated) setCurrent(updated);
+    setWorking(false);
+  };
+  return (
+    <div className="proposal-card">
+      <strong>Proposed change</strong>
+      <p>{current.summary}</p>
+      {current.status === "pending" ? (
+        <div>
+          <button onClick={() => decide(false)} disabled={working}>
+            Not now
+          </button>
+          <button className="confirm" onClick={() => decide(true)} disabled={working}>
+            {working ? "Applying…" : "Confirm"}
+          </button>
+        </div>
+      ) : (
+        <span className={`proposal-status ${current.status}`}>
+          {current.status === "applied" ? "Applied" : current.status === "rejected" ? "Dismissed" : current.status}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function AssistantScreen({
+  go,
+  available,
+  onSend,
+  onDecide,
+}: {
+  go: Go;
+  available: boolean | null;
+  onSend: (messages: ChatMessage[]) => Promise<ChatReply | undefined>;
+  onDecide: (id: number, confirm: boolean) => Promise<Proposal | undefined>;
+}) {
+  const [entries, setEntries] = useState<ChatEntry[]>([]);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const endRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Block body on purpose: newer browsers return a Promise from scrollIntoView, and React
+    // treats any returned value as a cleanup function.
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [entries]);
+
+  const send = async (text: string) => {
+    const message = text.trim();
+    if (!message || sending) return;
+    const next: ChatEntry[] = [...entries, { role: "user", text: message }];
+    setEntries(next);
+    setDraft("");
+    setSending(true);
+    const history = next.slice(-12).map(({ role, text }) => ({ role, text }));
+    const reply = await onSend(history);
+    setSending(false);
+    if (reply) setEntries([...next, { role: "model", text: reply.reply || "(no answer)", reply }]);
+    else setEntries(next);
+  };
+
+  return (
+    <>
+      <main className="page assistant-page">
+        <TopContext title="Assistant" onBack={() => go("today")} action={<span />} />
+        <section className="page-intro">
+          <h1>Ask about your week.</h1>
+          <p>Answers come from your forecast, availability and the planner. Nothing changes until you confirm.</p>
+        </section>
+        {available === false && (
+          <div className="empty-agenda">
+            <strong>The assistant is unavailable</strong>
+            <span>Planning, editing and calendar export still work from the other tabs.</span>
+          </div>
+        )}
+        <section className="chat-log" aria-live="polite">
+          {entries.length === 0 && available !== false && (
+            <div className="chat-suggestions">
+              {ASSISTANT_SUGGESTIONS.map((s) => (
+                <button key={s} onClick={() => send(s)}>
+                  {s}
+                </button>
+              ))}
+            </div>
+          )}
+          {entries.map((e, i) => (
+            <div key={i} className={`chat-msg ${e.role}`}>
+              <p>{e.text}</p>
+              {e.reply && e.reply.tool_calls.length > 0 && (
+                <small className="chat-sources">
+                  Checked: {[...new Set(e.reply.tool_calls.map((t) => TOOL_LABELS[t.tool] ?? t.tool))].join(", ")}
+                </small>
+              )}
+              {e.reply?.proposals.map((p) => <ProposalCard key={p.id} proposal={p} onDecide={onDecide} />)}
+            </div>
+          ))}
+          {sending && <div className="chat-msg model pending">Checking…</div>}
+          <div ref={endRef} />
+        </section>
+        <form
+          className="chat-input"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            send(draft);
+          }}
+        >
+          <input
+            value={draft}
+            onChange={(ev) => setDraft(ev.target.value)}
+            placeholder="Ask about weather, times or changes"
+            aria-label="Message the assistant"
+            disabled={available === false}
+            maxLength={2000}
+          />
+          <button type="submit" disabled={!draft.trim() || sending || available === false}>
+            Send
+          </button>
+        </form>
+      </main>
+      <BottomNav screen="assistant" go={go} />
     </>
   );
 }
@@ -1665,6 +2308,8 @@ export default function App() {
   const [userId, setUserIdState] = useState<string | null>(getUserId);
   const [screen, setScreen] = useState<Screen>(getUserId() ? "today" : "signin");
   const [busy, setBusy] = useState<string | null>(null);
+  const [calendarStatus, setCalendarStatus] = useState<CalendarStatus | null>(null);
+  const [assistantAvailable, setAssistantAvailable] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [unit, setUnitState] = useState<Unit>(readLocal("fieldday.unit") === "F" ? "F" : "C");
@@ -1687,10 +2332,15 @@ export default function App() {
     const timer = window.setTimeout(() => setLastDeleted(null), 6000);
     return () => window.clearTimeout(timer);
   }, [lastDeleted]);
-  const [goal, setGoal] = useState<Goal | null>(null);
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const goal = goals[0] ?? null; // primary goal (first); every active goal is planned jointly
+  const setGoal = (g: Goal | null) => setGoals((gs) => (g ? [g, ...gs.filter((x) => x.id !== g.id)] : []));
+  const [catalog, setCatalog] = useState<ActivityInfo[]>([]);
+  const [timelineKey, setTimelineKey] = useState(0);
   const [acceptedPlan, setAcceptedPlan] = useState<Plan | null>(null);
   const [pendingPlan, setPendingPlan] = useState<Plan | null>(null);
   const [reviewPlan, setReviewPlan] = useState<Plan | null>(null);
+  const [insightsTab, setInsightsTab] = useState<InsightsTab>("calendar");
 
   const location = locations.find((l) => l.id === locationId) ?? null;
 
@@ -1731,6 +2381,8 @@ export default function App() {
   useEffect(() => {
     if (!userId || bootstrapped.current === userId) return;
     bootstrapped.current = userId;
+    api.calendarStatus().then(setCalendarStatus).catch(() => setCalendarStatus(null));
+    api.assistantStatus().then((s) => setAssistantAvailable(s.available)).catch(() => setAssistantAvailable(false));
     run("Loading your plan…", async () => {
       const health = await api.health();
       if (!health.weather_configured) setError("The server has no WEATHERAPI_KEY set (backend/.env).");
@@ -1753,7 +2405,8 @@ export default function App() {
         availability.rules.length ? availability.rules : await api.replaceRules(rulesFor("7 AM–7 PM")),
       );
       setCommitments(availability.exceptions);
-      setGoal(goals[0] ?? (await api.createGoal(DEFAULT_GOAL)));
+      setGoals(goals.length ? goals : [await api.createGoal(DEFAULT_GOAL)]);
+      api.activities().then(setCatalog).catch(() => setCatalog([]));
 
       const latest = (plans: Plan[]) => (plans.length ? plans[0] : null);
       const acceptedLatest = latest(accepted);
@@ -1784,9 +2437,20 @@ export default function App() {
 
   // ── Actions ──
 
-  const signIn = (rawEmail: string, name?: string) => {
+  const signIn = async (rawEmail: string, name?: string, password?: string, isNew?: boolean) => {
     const id = rawEmail.trim().toLowerCase();
     if (!id) return;
+    // Token mode: real accounts. Dev mode keeps the X-User-Id header (no password check).
+    const mode = await api.authMode().then((m) => m.mode).catch(() => "dev");
+    if (mode === "token") {
+      try {
+        const { token } = isNew ? await api.register(id, password ?? "") : await api.login(id, password ?? "");
+        setToken(token);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Sign-in failed");
+        return;
+      }
+    }
     if (name) {
       setDisplayName(name);
       writeLocal("fieldday.name", name);
@@ -1799,6 +2463,7 @@ export default function App() {
   };
 
   const signOut = () => {
+    setToken(null);
     setUserId(null);
     setUserIdState(null);
     bootstrapped.current = null;
@@ -1822,13 +2487,47 @@ export default function App() {
     });
 
   const changeGoal = (patch: Partial<GoalInput>) => {
-    if (!goal) return;
-    const next = { ...goal, ...patch };
-    setGoal(next);
+    if (goal) updateGoalById(goal.id, patch);
+  };
+
+  const updateGoalById = (id: number, patch: Partial<GoalInput>) => {
+    setGoals((gs) => gs.map((g) => (g.id === id ? { ...g, ...patch } : g)));
     run(null, async () => {
-      const { id, active: _active, ...body } = next;
-      setGoal(await api.updateGoal(id, body));
+      const updated = await api.patchGoal(id, patch);
+      setGoals((gs) => gs.map((g) => (g.id === id ? updated : g)));
     });
+  };
+
+  const createGoal = async (body: GoalInput) => {
+    await run("Adding activity…", async () => {
+      const created = await api.createGoal(body);
+      setGoals((gs) => [...gs, created]);
+    });
+  };
+
+  const archiveGoal = async (id: number) => {
+    await run(null, async () => {
+      await api.archiveGoal(id);
+      setGoals((gs) => gs.filter((g) => g.id !== id));
+    });
+  };
+
+  const toggleExcluded = (id: number, excluded: boolean) => {
+    setCommitments((cs) => cs.map((c) => (c.id === id ? { ...c, excluded } : c))); // optimistic
+    return run(null, async () => {
+      const updated = await api.setExcluded(id, excluded);
+      setCommitments((cs) => cs.map((c) => (c.id === id ? updated : c)));
+      setTimelineKey((k) => k + 1);
+    });
+  };
+
+  const afterCalendarSync = async (result: SyncResult) => {
+    const [availability, status] = await Promise.all([api.availability(), api.calendarStatus()]);
+    setCommitments(availability.exceptions);
+    setCalendarStatus(status);
+    setTimelineKey((k) => k + 1);
+    const proposed = result.replans.find((r) => r.decision === "proposed" && r.proposed_plan_id);
+    if (proposed?.proposed_plan_id) setPendingPlan(await api.plan(proposed.proposed_plan_id));
   };
 
   const addCommitment = () =>
@@ -1872,6 +2571,72 @@ export default function App() {
     });
   };
 
+  // Google OAuth sends the browser back to /?calendar=connected (or =error&reason=…).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get("calendar");
+    if (!result) return;
+    window.history.replaceState({}, "", window.location.pathname);
+    if (result === "connected") {
+      setBusy("Google Calendar connected. Importing your calendar…");
+      api
+        .calendarSync()
+        .then((r) => afterCalendarSyncRef.current(r))
+        .catch((err: unknown) => setError(err instanceof Error ? err.message : "Calendar sync failed"))
+        .finally(() => setBusy(null));
+    } else {
+      setError(`Google Calendar wasn't connected: ${params.get("reason") ?? "unknown error"}`);
+    }
+  }, []);
+
+  const connectCalendar = (write: boolean, importEvents = false) =>
+    run("Opening Google…", async () => {
+      const { authorization_url } = await api.calendarConnect(write, importEvents || !!calendarStatus?.can_import_events);
+      window.location.assign(authorization_url);
+    });
+
+  const syncCalendar = () =>
+    run("Syncing your calendar…", async () => {
+      await afterCalendarSync(await api.calendarSync());
+    });
+  const afterCalendarSyncRef = useRef(afterCalendarSync);
+  afterCalendarSyncRef.current = afterCalendarSync;
+
+  const disconnectCalendar = () =>
+    run("Disconnecting…", async () => {
+      await api.calendarDisconnect();
+      setCalendarStatus(await api.calendarStatus());
+    });
+
+  const addToGoogleCalendar = async (sessionIds: number[]) => {
+    await run("Adding sessions to Google Calendar…", async () => {
+      for (const id of sessionIds) await api.calendarAddEvent(id);
+      setCalendarStatus(await api.calendarStatus());
+    });
+  };
+
+  const reloadAfterChange = () =>
+    run(null, async () => {
+      const [accepted, goals] = await Promise.all([api.plans("accepted"), api.goals()]);
+      setAcceptedPlan(accepted[0] ? await api.plan(accepted[0].id) : null);
+      setGoals(goals);
+      setTimelineKey((k) => k + 1);
+      if (locationId !== null) {
+        const pr = await api.preferences(locationId);
+        setPrefs({ limits: pr.limits, preferred: pr.preferred });
+      }
+    });
+
+  const sendChat = (messages: ChatMessage[]) => run(null, () => api.assistantChat(messages));
+
+  const decideProposal = async (id: number, confirm: boolean) => {
+    const updated = await run(confirm ? "Applying change…" : null, () =>
+      confirm ? api.confirmProposal(id) : api.rejectProposal(id),
+    );
+    if (updated?.status === "applied") reloadAfterChange();
+    return updated;
+  };
+
   const openPlan = (plan: Plan) => {
     setReviewPlan(plan);
     go("review");
@@ -1882,8 +2647,9 @@ export default function App() {
       setError("Choose a location first.");
       return;
     }
-    run("Finding your best run times…", async () => {
-      const plan = await api.generatePlan(location.id, goal.id);
+    run(goals.length > 1 ? "Planning all your activities together…" : "Finding your best times…", async () => {
+      const plan = await api.generatePlan(location.id, goal.id, goals.slice(1).map((g) => g.id));
+      setTimelineKey((k) => k + 1);
       setPendingPlan(plan);
       openPlan(plan);
     });
@@ -1904,6 +2670,7 @@ export default function App() {
     run("Saving your plan…", async () => {
       const plan = await api.acceptPlan(reviewPlan.id);
       setAcceptedPlan(plan);
+      setTimelineKey((k) => k + 1);
       setPendingPlan(null);
       setReviewPlan(null);
       go("today");
@@ -1918,8 +2685,23 @@ export default function App() {
     setPendingPlan(same);
   };
 
-  const swapSession = (sessionId: number, candidateId: number) =>
-    run("Updating…", async () => applyPlanUpdate(await api.updateSession(sessionId, { candidate_id: candidateId })));
+  const swapSession = async (sessionId: number, candidateId: number) =>
+    (await run("Moving session…", async () => {
+      applyPlanUpdate(await api.updateSession(sessionId, { candidate_id: candidateId }));
+      return true;
+    })) ?? false;
+
+  const addRun = async (planId: number, candidateId: number) =>
+    (await run("Adding session…", async () => {
+      applyPlanUpdate(await api.addSession(planId, candidateId));
+      return true;
+    })) ?? false;
+
+  const removeRun = async (sessionId: number) =>
+    (await run("Removing session…", async () => {
+      applyPlanUpdate(await api.deleteSession(sessionId));
+      return true;
+    })) ?? false;
 
   const lockSession = (sessionId: number, locked: boolean) =>
     run("Updating…", async () => applyPlanUpdate(await api.updateSession(sessionId, { locked })));
@@ -1949,9 +2731,20 @@ export default function App() {
       if (draft.planningHours !== "Custom" && draft.planningHours !== hoursFromRules(rules)) {
         setRules(await api.replaceRules(rulesFor(draft.planningHours)));
       }
-      if (draft.gap !== goal.min_gap_minutes) {
+      if (
+        draft.gap !== goal.min_gap_minutes ||
+        draft.prep !== (goal.prep_minutes ?? 0) ||
+        draft.travel !== (goal.travel_minutes ?? 0)
+      ) {
         const { id, active: _active, ...body } = goal;
-        setGoal(await api.updateGoal(id, { ...body, min_gap_minutes: draft.gap }));
+        setGoal(
+          await api.updateGoal(id, {
+            ...body,
+            min_gap_minutes: draft.gap,
+            prep_minutes: draft.prep,
+            travel_minutes: draft.travel,
+          }),
+        );
       }
       return true;
     });
@@ -1984,7 +2777,41 @@ export default function App() {
           onGenerate={generate}
           onRefresh={refresh}
           onOpenPlan={openPlan}
+          top={
+            <>
+              <CompletionPrompt plan={acceptedPlan} onDone={reloadAfterChange} />
+              <TodayTimeline
+                refreshKey={`${timelineKey}-${acceptedPlan?.id}-${pendingPlan?.id}`}
+                onOpenPlan={(id) => run(null, async () => openPlan(await api.plan(id)))}
+              />
+            </>
+          }
         />
+      )}
+      {screen === "radar" && (
+        <>
+          <RadarScreen locationId={location?.id ?? null} locationName={location?.name ?? ""} />
+          <div className="ins-weather-link">
+            <button className="text-button" onClick={() => go("weather")}>
+              Hourly forecast →
+            </button>
+          </div>
+          <BottomNav screen="radar" go={go} />
+        </>
+      )}
+      {screen === "insights" && (
+        <>
+          <InsightsScreen
+            plan={reviewPlan && reviewPlan.status !== "superseded" ? reviewPlan : acceptedPlan ?? pendingPlan}
+            locationId={location?.id ?? null}
+            goalId={goal?.id ?? null}
+            activity={goal?.activity ?? "run"}
+            tab={insightsTab}
+            setTab={setInsightsTab}
+            onOpenPlan={openPlan}
+          />
+          <BottomNav screen="insights" go={go} />
+        </>
       )}
       {screen === "plan" && (
         <PlanScreen
@@ -1993,6 +2820,16 @@ export default function App() {
           forecast={forecast}
           unit={unit}
           goal={goal}
+          goals={goals}
+          catalog={catalog}
+          locations={locations}
+          onUpdateGoal={updateGoalById}
+          onCreateGoal={createGoal}
+          onArchiveGoal={archiveGoal}
+          calendarPanel={
+            <CalendarImportPanel status={calendarStatus} onConnect={(imp) => connectCalendar(false, imp)} onSynced={afterCalendarSync} />
+          }
+          onToggleExcluded={toggleExcluded}
           commitments={commitments}
           newCommitmentId={newCommitmentId}
           onGoalChange={changeGoal}
@@ -2011,7 +2848,19 @@ export default function App() {
           onAccept={accept}
           onSwap={swapSession}
           onLock={lockSession}
+          onAdd={addRun}
+          onRemove={removeRun}
           onFeedback={sendFeedback}
+          calendarExport={
+            reviewPlan && (
+              <GoogleCalendarExport
+                plan={reviewPlan}
+                status={calendarStatus}
+                onConnect={connectCalendar}
+                onAdd={addToGoogleCalendar}
+              />
+            )
+          }
         />
       )}
       {screen === "weather" && (
@@ -2046,7 +2895,27 @@ export default function App() {
           rules={rules}
           onSave={savePreferences}
           onSignOut={signOut}
+          privacy={
+            <PrivacySettings
+              goals={goals}
+              catalog={catalog}
+              calendarConnected={!!calendarStatus?.connected}
+              onDisconnectCalendar={disconnectCalendar}
+              signedInWithPassword={!!getToken()}
+            />
+          }
+          calendar={
+            <CalendarSettings
+              status={calendarStatus}
+              onConnect={connectCalendar}
+              onSync={syncCalendar}
+              onDisconnect={disconnectCalendar}
+            />
+          }
         />
+      )}
+      {screen === "assistant" && (
+        <AssistantScreen go={go} available={assistantAvailable} onSend={sendChat} onDecide={decideProposal} />
       )}
     </div>
   );
