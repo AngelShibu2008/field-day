@@ -82,6 +82,8 @@ def health():
         "nws_alerts_configured": bool(settings.nws_user_agent.strip()),
         "planning_horizon_days": settings.planning_horizon_days,
         "auth_mode": settings.auth_mode,
+        "database": "sqlite" if settings.database_url.strip().startswith("sqlite") else "postgres",
+        "database_persistent": not settings.database_is_ephemeral,
         "forecast_days": settings.weather_forecast_days,
     }
 

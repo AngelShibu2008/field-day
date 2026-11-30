@@ -1,5 +1,6 @@
 """Settings loaded from environment variables and backend/.env."""
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -208,7 +209,20 @@ class Settings(BaseSettings):
             problems.append("SECRET_KEY must be set to a random string of at least 32 characters")
         if not self.token_encryption_key.strip():
             problems.append("TOKEN_ENCRYPTION_KEY must be set (a generated key file would be lost on redeploy)")
+        if self.database_is_ephemeral:
+            problems.append("DATABASE_URL must point to a persistent database such as Railway Postgres "
+                            "(${{Postgres.DATABASE_URL}}); a SQLite file inside the container is erased on every redeploy")
         return problems
+
+    @property
+    def database_is_ephemeral(self) -> bool:
+        """SQLite outside a mounted volume: accounts and plans would vanish when the container is replaced."""
+        url = self.database_url.strip()
+        if not url.startswith("sqlite"):
+            return False
+        volume = os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+        path = url.split("///", 1)[-1]
+        return not (volume and Path(path).resolve().is_relative_to(Path(volume).resolve()))
 
 
 @lru_cache
