@@ -33,6 +33,11 @@ const num = (x: number | null | undefined, digits = 2) => (x == null ? "—" : x
 const clockOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const dayOf = (iso: string) => new Date(iso).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
 
+/** Changes whenever the plan or any of its sessions changes (moves, locks, adds, removes, status). */
+function planKey(plan: Plan | null) {
+  return plan ? `${plan.id}:${plan.status}:${plan.sessions.map((x) => `${x.id}@${x.candidate_id}${x.locked ? "L" : ""}`).join(",")}` : "";
+}
+
 function useLoad<T>(fn: () => Promise<T>, deps: unknown[]): { data: T | null; error: string | null; loading: boolean; reload: () => void } {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -408,7 +413,7 @@ function NowcastChart({ data }: { data: Extract<PointNowcast, { available: true 
 // ── 2. Intelligent calendar: week view + alternative schedules ─────────────
 
 export function CalendarDashboard({ plan, onAdopt }: { plan: Plan | null; onAdopt: (p: Plan) => void }) {
-  const alts = useLoad<Alternatives | null>(() => (plan ? api.planAlternatives(plan.id) : Promise.resolve(null)), [plan?.id]);
+  const alts = useLoad<Alternatives | null>(() => (plan ? api.planAlternatives(plan.id) : Promise.resolve(null)), [planKey(plan)]);
   const [preview, setPreview] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -470,7 +475,7 @@ export function CalendarDashboard({ plan, onAdopt }: { plan: Plan | null; onAdop
 
 function WeekGrid({ plan, highlight }: { plan: Plan; highlight: { start: string; end: string }[] | null }) {
   // One canonical source: the unified timeline (manual + imported commitments, accepted and suggested sessions).
-  const tl = useLoad<Timeline>(() => api.timeline(7), [plan.id]);
+  const tl = useLoad<Timeline>(() => api.timeline(7), [planKey(plan)]);
   const days = useMemo(() => {
     const out: string[] = [];
     const start = new Date();
@@ -687,7 +692,7 @@ function WeightBars({ features, title }: { features: Learned["features"]; title:
 // ── 4. Schedule-risk dashboard ─────────────────────────────────────────────
 
 export function RiskDashboard({ plan, onProposed }: { plan: Plan | null; onProposed: (p: Plan) => void }) {
-  const risk = useLoad<PlanRisk | null>(() => (plan ? api.planRisk(plan.id) : Promise.resolve(null)), [plan?.id]);
+  const risk = useLoad<PlanRisk | null>(() => (plan ? api.planRisk(plan.id) : Promise.resolve(null)), [planKey(plan)]);
   const [solvers, setSolvers] = useState<SolverRow[] | null>(null);
   const [replan, setReplan] = useState<ReplanResult | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -860,7 +865,7 @@ export function RiskDashboard({ plan, onProposed }: { plan: Plan | null; onPropo
 // ── 5. Recommendation explanations ─────────────────────────────────────────
 
 export function ExplainDashboard({ plan }: { plan: Plan | null }) {
-  const ex = useLoad<PlanExplain | null>(() => (plan ? api.planExplain(plan.id) : Promise.resolve(null)), [plan?.id]);
+  const ex = useLoad<PlanExplain | null>(() => (plan ? api.planExplain(plan.id) : Promise.resolve(null)), [planKey(plan)]);
   const [whatIf, setWhatIf] = useState<Record<number, WhatIf | "loading" | string>>({});
   if (!plan) return <Note>Make a plan first.</Note>;
   const e = ex.data;

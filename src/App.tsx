@@ -760,7 +760,7 @@ function Today({
             <h2>Your plan</h2>
             {current ? (
               <button className="heading-action" onClick={() => onOpenPlan(current)}>
-                Edit plan
+                View schedule
               </button>
             ) : (
               <span>{suggestion ? "Suggested · not accepted" : "Not planned"}</span>
@@ -841,7 +841,7 @@ function Today({
             </PrimaryButton>
             {current && (
               <button className="text-button invite-secondary" onClick={() => onOpenPlan(current)}>
-                Edit plan
+                Manage your schedule
               </button>
             )}
           </section>
@@ -1162,6 +1162,317 @@ function CommitmentCard({
   );
 }
 
+// ── Your schedule (view + quick manage, on the Plan page) ──────────────────
+
+const RISK_HIGH_BELOW = 0.5;
+const RISK_MEDIUM_BELOW = 0.7; // matches the planner's RISK_WARNING_P_FEASIBLE
+
+function riskBadge(session: PlanSession, planHasRisk: boolean) {
+  if (session.provisional) return { level: "unknown", text: "Forecast not out yet", title: "This day is past the forecast, so its risk can’t be estimated yet." };
+  const p = session.risk?.p_feasible;
+  if (p == null)
+    return {
+      level: "unknown",
+      text: planHasRisk ? "Risk unknown" : "Risk n/a",
+      title: "The ensemble forecast isn’t available for this session.",
+    };
+  const level = p < RISK_HIGH_BELOW ? "high" : p < RISK_MEDIUM_BELOW ? "medium" : "low";
+  return {
+    level,
+    text: `${level === "low" ? "Low" : level === "medium" ? "Medium" : "High"} risk · ${Math.round(p * 100)}%`,
+    title: `${Math.round(p * 100)}% of ensemble forecast runs keep this time within your weather limits (a frequency, not a guarantee).`,
+  };
+}
+
+function ScheduleItem({
+  session,
+  planId,
+  today,
+  unit,
+  editable,
+  planHasRisk,
+  onSwap,
+  onLock,
+  onRemove,
+}: {
+  session: PlanSession;
+  planId: number;
+  today: string;
+  unit: Unit;
+  editable: boolean;
+  planHasRisk: boolean;
+  onSwap: (sessionId: number, candidateId: number, override?: boolean) => Promise<boolean>;
+  onLock: (sessionId: number, locked: boolean) => void;
+  onRemove: (sessionId: number) => Promise<boolean>;
+}) {
+  const [mode, setMode] = useState<"view" | "picking" | "removing">("view");
+  const [saving, setSaving] = useState(false);
+  const started = Date.parse(session.start) <= Date.now();
+  const canEdit = editable && !started;
+  const risk = riskBadge(session, planHasRisk);
+  const suitability = session.utility?.total;
+  const overridden = session.overridden && session.overridden.length > 0;
+  const label = session.activity_label ?? "Session";
+
+  const pick = async (candidateId: number, override = false) => {
+    setSaving(true);
+    const ok = await onSwap(session.id, candidateId, override);
+    setSaving(false);
+    if (ok) setMode("view");
+    return ok;
+  };
+  const remove = async () => {
+    setSaving(true);
+    if (!(await onRemove(session.id))) {
+      setSaving(false);
+      setMode("view");
+    }
+  };
+
+  return (
+    <li className={`sched-item${mode === "removing" ? " confirming" : ""}${session.locked ? " locked" : ""}`} aria-busy={saving}>
+      <div className="sched-main">
+        <div className="sched-when">
+          <strong>{dayLabel(session.start.slice(0, 10), today)}</strong>
+          <span>{timeRange(session.start, session.end)}</span>
+        </div>
+        <div className="sched-body">
+          <div className="sched-title">
+            <Icon src={RUN_ICON} size={16} />
+            <strong>{label}</strong>
+            <span>{minutesBetween(session.start, session.end)} min</span>
+            {session.locked && <span className="sched-lock">Locked</span>}
+          </div>
+          <div className="sched-weather">
+            <WeatherIcon src={session.weather.condition_icon} size={20} alt="" />
+            <span>{sessionWeatherLine(session, unit)}</span>
+          </div>
+          <div className="sched-badges">
+            <span className="sched-badge score" title="How well this time matches your preferred conditions (0–100%)">
+              {suitability == null ? "Match n/a" : `${Math.round(suitability * 100)}% match`}
+            </span>
+            <span className={`sched-badge risk-${risk.level}`} title={risk.title}>
+              {risk.text}
+            </span>
+            {overridden ? (
+              <span className="sched-badge warn" title={session.overridden!.join("; ")}>
+                Chosen outside your limits
+              </span>
+            ) : (
+              !session.eligible && (
+                <span className="sched-badge warn" title={session.violations.join("; ")}>
+                  Outside your limits
+                </span>
+              )
+            )}
+          </div>
+        </div>
+      </div>
+
+      {canEdit && mode === "view" && (
+        <div className="sched-actions">
+          <button onClick={() => setMode("picking")}>Change time</button>
+          <button className={session.locked ? "on" : ""} aria-pressed={session.locked} onClick={() => onLock(session.id, !session.locked)}>
+            {session.locked ? "Unlock" : "Lock"}
+          </button>
+          <button className="remove" onClick={() => setMode("removing")}>
+            Remove
+          </button>
+        </div>
+      )}
+      {started && editable && <small className="sched-note">Started · its time can’t be changed.</small>}
+
+      {canEdit && mode === "picking" && (
+        <SchedulePicker
+          planId={planId}
+          sessionId={session.id}
+          title={`Move ${label.toLowerCase()} to…`}
+          today={today}
+          unit={unit}
+          onPick={pick}
+          onCancel={() => setMode("view")}
+        />
+      )}
+      {canEdit && mode === "removing" && (
+        <div className="delete-confirm" role="group" aria-label="Confirm removing this session">
+          <p>
+            Remove the <strong>{dayLabel(session.start.slice(0, 10), today)} {timeRange(session.start, session.end)}</strong> session?
+          </p>
+          <div>
+            <button type="button" onClick={() => setMode("view")} disabled={saving} autoFocus>
+              Cancel
+            </button>
+            <button type="button" className="danger" onClick={remove} disabled={saving}>
+              {saving ? "Removing…" : "Remove"}
+            </button>
+          </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function YourSchedule({
+  acceptedPlan,
+  pendingPlan,
+  focusId,
+  revealKey,
+  unit,
+  busy,
+  canGenerate,
+  onFocus,
+  onAccept,
+  onSwap,
+  onLock,
+  onRemove,
+  onOpenDetails,
+  exportPanel,
+}: {
+  acceptedPlan: Plan | null;
+  pendingPlan: Plan | null;
+  focusId: number | null;
+  revealKey: number;
+  unit: Unit;
+  busy: boolean;
+  canGenerate: boolean;
+  onFocus: (plan: Plan) => void;
+  onAccept: (plan: Plan) => void;
+  onSwap: (sessionId: number, candidateId: number, override?: boolean) => Promise<boolean>;
+  onLock: (sessionId: number, locked: boolean) => void;
+  onRemove: (sessionId: number) => Promise<boolean>;
+  onOpenDetails: (plan: Plan) => void;
+  exportPanel: (plan: Plan | null) => React.ReactNode;
+}) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (revealKey > 0) ref.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [revealKey]);
+
+  // A plan whose sessions have all ended no longer counts as current (same rule as Today).
+  const current = upcomingSessions(acceptedPlan).length ? acceptedPlan : null;
+  const suggestion = pendingPlan && pendingPlan.status !== "superseded" && pendingPlan.status !== "accepted" ? pendingPlan : null;
+  const options = [suggestion, current].filter((p): p is Plan => p !== null);
+  const plan = options.find((p) => p.id === focusId) ?? options[0] ?? null;
+
+  if (!plan) {
+    return (
+      <section className="your-schedule" id="your-schedule" ref={ref} aria-labelledby="your-schedule-title">
+        <div className="section-heading">
+          <h2 id="your-schedule-title">Your schedule</h2>
+          <span>Not planned</span>
+        </div>
+        <div className="empty-agenda">
+          <strong>{acceptedPlan ? "Your last plan has ended" : "No schedule yet"}</strong>
+          <span>
+            {canGenerate
+              ? "Set your activities and commitments below, then press Find my best schedule. It will appear here."
+              : "Choose a location on the You tab, then add an activity below."}
+          </span>
+        </div>
+      </section>
+    );
+  }
+
+  const today = todayIn(plan.location.timezone);
+  const sessions = [...plan.sessions].sort((a, b) => a.start.localeCompare(b.start));
+  const totalMinutes = sessions.reduce((t, s) => t + minutesBetween(s.start, s.end), 0);
+  const pending = plan.status === "draft" || plan.status === "proposed";
+  const editable = plan.status !== "superseded";
+  const changes = (plan.changes ?? []).filter((c) => c.type !== "unchanged");
+  const range = `${formatDate(plan.range.start, { month: "short", day: "numeric" })}–${formatDate(plan.range.end, { month: "short", day: "numeric" })}`;
+  const tabLabel = (p: Plan) => (p.status === "accepted" ? "Current plan" : p.status === "proposed" ? "Suggested update" : "Suggested");
+
+  return (
+    <section className="your-schedule" id="your-schedule" ref={ref} aria-labelledby="your-schedule-title">
+      <div className="section-heading">
+        <h2 id="your-schedule-title">Your schedule</h2>
+        <span className={pending ? "pending" : "accepted"}>{pending ? "Suggested · not accepted" : "Accepted"}</span>
+      </div>
+      {options.length > 1 && (
+        <div className="sp-views sched-tabs" role="tablist" aria-label="Which plan to show">
+          {options.map((p) => (
+            <button key={p.id} role="tab" aria-selected={p.id === plan.id} className={p.id === plan.id ? "on" : ""} onClick={() => onFocus(p)}>
+              {tabLabel(p)}
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="sched-summary">
+        {plan.location.name} · {range} · {sessions.length} of {planTarget(plan)} sessions · {totalMinutes} min
+      </p>
+      {pending && plan.notes && <p className="sched-note">{plan.notes}</p>}
+      {plan.status === "proposed" && changes.length > 0 && (
+        <ul className="sched-changes" aria-label="Changes from your current plan">
+          {changes.map((c, i) => (
+            <li key={i}>
+              <strong>{c.type === "moved" ? "Moved" : c.type === "added" ? "Added" : "Dropped"}</strong>
+              {c.before && (
+                <s>
+                  {dayLabel(c.before.start.slice(0, 10), today)} {timeRange(c.before.start, c.before.end)}
+                </s>
+              )}
+              {c.before && c.after && " → "}
+              {c.after && (
+                <span>
+                  {dayLabel(c.after.start.slice(0, 10), today)} {timeRange(c.after.start, c.after.end)}
+                </span>
+              )}
+              {c.reason && <small>{c.reason}</small>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {sessions.length === 0 ? (
+        <div className="empty-agenda">
+          <strong>{pending ? "No times fit" : "No sessions in this plan"}</strong>
+          <span>
+            {pending
+              ? "Try widening your planning hours or loosening your weather limits."
+              : "Use More options to add a session."}
+          </span>
+        </div>
+      ) : (
+        <ul className="sched-list">
+          {sessions.map((s) => (
+            <ScheduleItem
+              key={s.id}
+              session={s}
+              planId={plan.id}
+              today={today}
+              unit={unit}
+              editable={editable}
+              planHasRisk={plan.risk_available ?? false}
+              onSwap={onSwap}
+              onLock={onLock}
+              onRemove={onRemove}
+            />
+          ))}
+        </ul>
+      )}
+      <div className="sched-footer">
+        {pending && sessions.length > 0 && (
+          <PrimaryButton icon="418aa.svg" onClick={() => onAccept(plan)} disabled={busy}>
+            {plan.status === "proposed" ? "Accept updated plan" : "Accept plan"}
+          </PrimaryButton>
+        )}
+        {sessions.length > 0 && exportPanel(plan)}
+        <div className="sched-links">
+          <button className="text-button" onClick={() => onOpenDetails(plan)}>
+            More options: add a session, re-plan, why each time →
+          </button>
+        </div>
+        <small>
+          {pending
+            ? current
+              ? "Your current plan stays as it is until you accept this one."
+              : "Nothing is saved to your week until you accept."
+            : "Changes save right away. Locked sessions stay put when the forecast updates."}
+        </small>
+      </div>
+    </section>
+  );
+}
+
 function PlanScreen({
   go,
   location,
@@ -1182,6 +1493,7 @@ function PlanScreen({
   onSaveCommitment,
   onDeleteCommitment,
   onGenerate,
+  schedule,
 }: {
   go: Go;
   location: Location | null;
@@ -1189,6 +1501,7 @@ function PlanScreen({
   unit: Unit;
   goal: Goal | null;
   goals: Goal[];
+  schedule: React.ReactNode;
   catalog: ActivityInfo[];
   locations: Location[];
   onUpdateGoal: (id: number, patch: Partial<GoalInput>) => void;
@@ -1226,6 +1539,10 @@ function PlanScreen({
           <h1>What’s in your week?</h1>
           <p>Choose your activities and add classes or other commitments. Every activity is fitted around them, together.</p>
         </section>
+        {schedule}
+        <div className="plan-divider" role="separator" aria-label="Plan settings">
+          <span>Plan settings</span>
+        </div>
         <WeatherSummary forecast={forecast} unit={unit} />
         <h2 className="plan-section-title">Activities</h2>
         <GoalsEditor goals={goals} catalog={catalog} locations={locations} onUpdate={onUpdateGoal} onCreate={onCreateGoal} onArchive={onArchiveGoal} />
@@ -2298,6 +2615,7 @@ export default function App() {
   const [acceptedPlan, setAcceptedPlan] = useState<Plan | null>(null);
   const [pendingPlan, setPendingPlan] = useState<Plan | null>(null);
   const [reviewPlan, setReviewPlan] = useState<Plan | null>(null);
+  const [scheduleReveal, setScheduleReveal] = useState(0);
   const [insightsTab, setInsightsTab] = useState<InsightsTab>("calendar");
 
   const location = locations.find((l) => l.id === locationId) ?? null;
@@ -2613,6 +2931,13 @@ export default function App() {
     go("review");
   };
 
+  /** Show a plan in Your schedule on the Plan page (no edit mode). It also becomes the plan Insights shows. */
+  const showSchedule = (plan?: Plan | null) => {
+    if (plan) setReviewPlan(plan);
+    setScreen("plan");
+    setScheduleReveal((k) => k + 1);
+  };
+
   const generate = () => {
     if (!location || !goal) {
       setError("Choose a location first.");
@@ -2622,7 +2947,7 @@ export default function App() {
       const plan = await api.generatePlan(location.id, goal.id, goals.slice(1).map((g) => g.id));
       setTimelineKey((k) => k + 1);
       setPendingPlan(plan);
-      openPlan(plan);
+      showSchedule(plan);
     });
   };
 
@@ -2632,19 +2957,20 @@ export default function App() {
       const plan = await api.refreshPlan(acceptedPlan.id);
       setPendingPlan(plan);
       if (location) setForecast(await api.forecast(location.id));
-      openPlan(plan);
+      showSchedule(plan);
     });
   };
 
-  const accept = () => {
-    if (!reviewPlan || busy) return;
+  /** Accept from Review (goes back to Today) or from Your schedule (stays on the Plan page). */
+  const accept = (target: Plan | null = reviewPlan, stay = false) => {
+    if (!target || busy) return;
     run("Saving your plan…", async () => {
-      const plan = await api.acceptPlan(reviewPlan.id);
+      const plan = await api.acceptPlan(target.id);
       setAcceptedPlan(plan);
       setTimelineKey((k) => k + 1);
       setPendingPlan(null);
-      setReviewPlan(null);
-      go("today");
+      setReviewPlan(stay ? plan : null);
+      if (!stay) go("today");
     });
   };
 
@@ -2654,6 +2980,7 @@ export default function App() {
     setReviewPlan(same);
     setAcceptedPlan(same);
     setPendingPlan(same);
+    setTimelineKey((k) => k + 1); // Today's timeline and Insights' week view reload
   };
 
   const swapSession = async (sessionId: number, candidateId: number, override = false) =>
@@ -2767,13 +3094,13 @@ export default function App() {
           onPickLocation={pickLocation}
           onGenerate={generate}
           onRefresh={refresh}
-          onOpenPlan={openPlan}
+          onOpenPlan={showSchedule}
           top={
             <>
               <CompletionPrompt plan={acceptedPlan} onDone={reloadAfterChange} />
               <TodayTimeline
                 refreshKey={`${timelineKey}-${acceptedPlan?.id}-${pendingPlan?.id}`}
-                onOpenPlan={(id) => run(null, async () => openPlan(await api.plan(id)))}
+                onOpenPlan={(id) => run(null, async () => showSchedule(await api.plan(id)))}
               />
             </>
           }
@@ -2799,7 +3126,12 @@ export default function App() {
             activity={goal?.activity ?? "run"}
             tab={insightsTab}
             setTab={setInsightsTab}
-            onOpenPlan={openPlan}
+            onOpenPlan={(p) => {
+              // Adopted alternatives and risk re-plans are proposals: show them in Your schedule.
+              if (p.status === "draft" || p.status === "proposed") setPendingPlan(p);
+              setTimelineKey((k) => k + 1);
+              showSchedule(p);
+            }}
             exportPanel={exportPanel(acceptedPlan)}
           />
           <BottomNav screen="insights" go={go} />
@@ -2829,6 +3161,24 @@ export default function App() {
           onSaveCommitment={saveCommitment}
           onDeleteCommitment={deleteCommitment}
           onGenerate={generate}
+          schedule={
+            <YourSchedule
+              acceptedPlan={acceptedPlan}
+              pendingPlan={pendingPlan}
+              focusId={reviewPlan?.id ?? null}
+              revealKey={scheduleReveal}
+              unit={unit}
+              busy={busy !== null}
+              canGenerate={!!location && !!goal}
+              onFocus={setReviewPlan}
+              onAccept={(p) => accept(p, true)}
+              onSwap={swapSession}
+              onLock={lockSession}
+              onRemove={removeRun}
+              onOpenDetails={openPlan}
+              exportPanel={exportPanel}
+            />
+          }
         />
       )}
       {screen === "review" && (
@@ -2837,7 +3187,7 @@ export default function App() {
           plan={reviewPlan}
           unit={unit}
           busy={busy !== null}
-          onAccept={accept}
+          onAccept={() => accept()}
           onSwap={swapSession}
           onLock={lockSession}
           onAdd={addRun}

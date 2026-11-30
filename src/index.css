@@ -2487,3 +2487,281 @@ details[open] > summary.sp-day-head::before {
   align-self: center;
   font-size: 12px;
 }
+
+/* ── Your schedule (Plan page) ───────────────────────────────────────────── */
+.your-schedule {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--white);
+  scroll-margin-top: 16px;
+}
+.your-schedule .section-heading {
+  padding-bottom: 0;
+}
+.your-schedule .section-heading h2 {
+  font-family: "Fraunces:SemiBold", serif;
+  font-size: 18px;
+}
+.your-schedule .section-heading span.accepted {
+  background: var(--peach);
+  color: var(--berry);
+}
+.sched-tabs {
+  align-self: flex-start;
+}
+.sched-summary,
+.sched-note {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.sched-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sched-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.sched-item[aria-busy="true"] {
+  opacity: 0.6;
+}
+.sched-item.confirming {
+  border-top-color: #e7b8c0;
+}
+.sched-main {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+.sched-when {
+  flex: none;
+  width: 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.35;
+}
+.sched-when strong {
+  font-family: "DM Sans:SemiBold";
+  font-size: 13px;
+  font-weight: 600;
+}
+.sched-when span {
+  color: var(--berry);
+  font-size: 11.5px;
+}
+.sched-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sched-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+}
+.sched-title strong {
+  font-family: "DM Sans:SemiBold";
+  font-size: 13px;
+  font-weight: 600;
+}
+.sched-title > span {
+  color: var(--muted);
+}
+.sched-title .sched-lock {
+  padding: 2px 7px;
+  border-radius: 100px;
+  background: var(--peach);
+  color: var(--berry);
+  font-size: 10px;
+}
+.sched-weather {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.sched-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.sched-badge {
+  padding: 3px 8px;
+  border-radius: 100px;
+  background: var(--sand);
+  color: var(--ink);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.sched-badge.score {
+  background: var(--peach);
+  color: var(--berry);
+}
+.sched-badge.risk-low {
+  background: #e3f0e4;
+  color: #2f6b3a;
+}
+.sched-badge.risk-medium {
+  background: #fbead5;
+  color: #95613b;
+}
+.sched-badge.risk-high,
+.sched-badge.warn {
+  background: #f8dfe2;
+  color: #a13047;
+}
+.sched-badge.risk-unknown {
+  background: var(--cream);
+  color: var(--muted);
+  border: 1px dashed var(--line);
+}
+.sched-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 110px;
+}
+.sched-actions button {
+  padding: 5px 11px;
+  border: 1px solid var(--line);
+  border-radius: 100px;
+  background: var(--cream);
+  color: var(--ink);
+  font-size: 11px;
+}
+.sched-actions button:hover {
+  border-color: var(--berry);
+}
+.sched-actions button.on {
+  border-color: var(--berry);
+  background: var(--peach);
+  color: var(--berry);
+}
+.sched-actions button.remove {
+  color: #a13047;
+}
+.sched-actions button.remove:hover {
+  border-color: #a13047;
+}
+.sched-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 10px 12px;
+  list-style: none;
+  border-radius: 12px;
+  background: var(--cream);
+  font-size: 11.5px;
+}
+.sched-changes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+}
+.sched-changes strong {
+  font-family: "DM Sans:SemiBold";
+  font-weight: 600;
+  color: var(--berry);
+}
+.sched-changes s {
+  color: var(--muted);
+}
+.sched-changes small {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.sched-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+.sched-footer > small {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.45;
+  text-align: center;
+}
+.sched-links {
+  display: flex;
+  justify-content: center;
+}
+.sched-links .text-button {
+  color: var(--berry);
+  font-size: 12px;
+}
+.plan-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.plan-divider::before,
+.plan-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+@media (max-width: 480px) {
+  .your-schedule {
+    padding: 14px 12px;
+  }
+  .sched-main {
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sched-when {
+    width: auto;
+    flex-direction: row;
+    gap: 8px;
+    align-items: baseline;
+  }
+  .sched-actions {
+    padding-left: 0;
+  }
+}
+@media (min-width: 900px) {
+  .sched-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 24px;
+  }
+  .sched-footer {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .sched-footer > .primary-button,
+  .sched-footer > .gcal-export {
+    flex: 1 1 280px;
+  }
+  .sched-footer > .sched-links,
+  .sched-footer > small {
+    flex-basis: 100%;
+  }
+}
