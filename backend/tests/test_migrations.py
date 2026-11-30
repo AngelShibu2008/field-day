@@ -12,7 +12,7 @@ def test_baseline_on_empty_database(tmp_path):
     tables = set(sa.inspect(eng).get_table_names())
     assert {"users", "plans", "goals", "availability_exceptions", "alembic_version", "radar_frames"} <= tables
     with eng.connect() as c:
-        assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "0002_display_name"
+        assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "0003_google_signin"
     upgrade(url)  # running again is a no-op
 
 
@@ -48,4 +48,4 @@ def test_display_name_migration_on_database_at_baseline(tmp_path):
     assert "display_name" in {c["name"] for c in sa.inspect(eng).get_columns("users")}
     with eng.connect() as c:
         assert c.execute(sa.text("SELECT email, display_name FROM users")).one() == ("a@example.com", None)
-        assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "0002_display_name"
+        assert c.execute(sa.text("SELECT version_num FROM alembic_version")).scalar() == "0003_google_signin"

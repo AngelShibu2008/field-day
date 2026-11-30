@@ -87,6 +87,7 @@ def health():
 
 
 app.include_router(auth.router)
+app.include_router(auth.login_router)
 app.include_router(setup.router)
 app.include_router(plans.router)
 app.include_router(preferences.router)

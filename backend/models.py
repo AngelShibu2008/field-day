@@ -41,6 +41,8 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     password_hash: Mapped[str | None] = mapped_column(String(255))  # scrypt; None for dev-header users
     token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # bump = sign out everywhere
+    # Google's stable account identifier (ID token `sub`) once the user signs in with Google.
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True, index=True)
 
 
 class Location(Base):
@@ -295,6 +297,36 @@ class OAuthState(Base):
     scopes: Mapped[list[str]] = mapped_column(JSON)
     expires_at: Mapped[int] = mapped_column(Integer)
     used: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class GoogleSignInFlow(Base):
+    """One "Sign in with Google" attempt (OpenID Connect). Separate from Calendar authorization.
+
+    Secrets are stored only as SHA-256 hashes (state, browser cookie, tab key, result code) or
+    encrypted (PKCE verifier). The flow is single use and expires after 10 minutes; the one-time
+    result code the browser trades for a session expires after 2 minutes.
+    """
+
+    __tablename__ = "google_signin_flows"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    state_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    browser_hash: Mapped[str] = mapped_column(String(64))  # sha256 of the HttpOnly cookie set at start
+    client_hash: Mapped[str] = mapped_column(String(64))  # sha256 of the tab's sessionStorage key
+    nonce: Mapped[str] = mapped_column(String(64))  # must come back inside the ID token
+    code_verifier_enc: Mapped[str] = mapped_column(Text)  # PKCE verifier, encrypted
+    timezone: Mapped[str | None] = mapped_column(String(64))
+    expires_at: Mapped[int] = mapped_column(Integer)
+    callback_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Filled in by the callback:
+    result: Mapped[str | None] = mapped_column(String(16))  # "login" | "link"
+    result_code_hash: Mapped[str | None] = mapped_column(String(64), unique=True, index=True)
+    result_expires_at: Mapped[int | None] = mapped_column(Integer)
+    result_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    google_sub: Mapped[str | None] = mapped_column(String(255))
+    google_email: Mapped[str | None] = mapped_column(String(255))
+    google_name: Mapped[str | None] = mapped_column(String(120))
 
 
 class CalendarBusyInterval(Base):

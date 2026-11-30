@@ -79,12 +79,17 @@ redeploy **web**.
   caches across deploys. Without it the caches simply refill. The container runs as a non-root
   user; if Railway's volume isn't writable for it, add `RAILWAY_RUN_UID=0` to **api**.
 
-## 5. Google Calendar (if used)
+## 5. Google Calendar and Sign in with Google (if used)
 
+Both use the same OAuth client (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`) with separate callbacks.
 In Google Cloud Console → **APIs & Services → Credentials →** your OAuth client:
-- **Authorized redirect URIs:** add `https://<api domain>/auth/google/callback` (it must match
-  `GOOGLE_REDIRECT_URI` exactly).
+- **Authorized redirect URIs:** add both
+  - `https://<api domain>/auth/google/callback` (Calendar; must match `GOOGLE_REDIRECT_URI` exactly)
+  - `https://<api domain>/auth/google/login/callback` (Sign in with Google; derived from
+    `GOOGLE_REDIRECT_URI`, or set `GOOGLE_LOGIN_REDIRECT_URI` to override)
 - **Authorized JavaScript origins:** add `https://<web domain>`.
+- **OAuth consent screen → Data access:** sign-in needs only `openid`, `.../auth/userinfo.email`
+  and `.../auth/userinfo.profile`; the Calendar scopes stay as before.
 
 While the OAuth consent screen is in **Testing**, only listed test users can connect.
 

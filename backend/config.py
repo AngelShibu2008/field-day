@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8000/auth/google/callback"
     frontend_url: str = "http://localhost:8443"  # where the OAuth callback sends the browser back
+    # Sign in with Google (OpenID Connect) uses the same OAuth client but its own callback. Empty →
+    # derived from GOOGLE_REDIRECT_URI: https://<api domain>/auth/google/login/callback
+    google_login_redirect_uri: str = ""
+    google_signin_enabled: bool = True  # also requires GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET
     # Fernet key for OAuth tokens at rest. Empty → a development key is generated in
     # backend/.token_key (git-ignored). Set it explicitly in production.
     token_encryption_key: str = ""
@@ -149,6 +153,20 @@ class Settings(BaseSettings):
         return bool(self.google_client_id.strip() and self.google_client_secret.strip())
 
     @property
+    def google_signin_configured(self) -> bool:
+        return self.google_signin_enabled and self.google_configured
+
+    @property
+    def google_login_callback(self) -> str:
+        explicit = self.google_login_redirect_uri.strip()
+        if explicit:
+            return explicit
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(self.google_redirect_uri.strip())
+        return f"{parts.scheme}://{parts.netloc}/auth/google/login/callback"
+
+    @property
     def cors_origin_list(self) -> list[str]:
         origins = [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
         front = self.frontend_url.strip().rstrip("/")
@@ -172,6 +190,9 @@ class Settings(BaseSettings):
         elif self.is_production and "localhost" in self.google_redirect_uri:
             notes.append("GOOGLE_REDIRECT_URI still points to localhost; set it to "
                          "https://<api domain>/auth/google/callback and add that URI in Google Cloud Console.")
+        if self.google_signin_configured and self.is_production and not self.google_login_callback.startswith("https://"):
+            notes.append(f"Sign in with Google needs an https callback in production (now {self.google_login_callback}); "
+                         "set GOOGLE_REDIRECT_URI or GOOGLE_LOGIN_REDIRECT_URI to your https API domain.")
         if not self.weatherapi_key:
             notes.append("WEATHERAPI_KEY is not set: forecasts and planning won't work.")
         return notes

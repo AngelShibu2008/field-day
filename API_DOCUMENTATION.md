@@ -15,7 +15,13 @@ development), the `X-User-Id` header (the user is created on first use). Errors 
 | ✅ | `GET /api/auth/mode` | `dev` or `token` |
 | ✅ | `POST /api/auth/register` `{email, password (≥ 8 chars incl. a number), name?, timezone?}` | 201 `{token, user}` (`user.display_name` = name); 409 if the email has an account; 422 weak password |
 | ✅ | `POST /api/auth/login` `{email, password}` | `{token, user}`; 401 wrong credentials; 429 after 5 failures in 5 min |
-| ✅ | `POST /api/auth/logout-all` | invalidates every token of the user |
+| ✅ | `POST /api/auth/logout-all` | invalidates every token of the user (also Google sign-ins) |
+| ✅ | `GET /api/auth/google/config` | `{enabled, start_url}` for the Continue with Google button |
+| ✅ | `GET /auth/google/login/start?client_key=&tz=` | browser navigation: sets an HttpOnly binding cookie, redirects to Google (`openid email profile`, state, nonce, PKCE S256) |
+| ✅ | `GET /auth/google/login/callback` | Google's redirect: checks state + cookie, exchanges the code, verifies the ID token, then redirects to `FRONTEND_URL/#google_code=…` (or `#google_error=<code>`) |
+| ✅ | `POST /api/auth/google/complete` `{code, client_key}` | `{status: "signed_in", token, user}` or `{status: "link_required", email, google_name}`; 400 `{code: "expired"}` if used, expired or from another tab |
+| ✅ | `POST /api/auth/google/link` `{code, client_key, password, confirm: true}` | links Google to the existing email/password account after the password check; 401 wrong password; 429 after 5 failures |
+| ✅ | `POST /api/auth/google/separate` `{code, client_key}` | creates a separate Google-only account instead of linking |
 | ✅ | `GET /api/me`, `PATCH /api/me` `{display_name?, email?, timezone?}` | the signed-in profile |
 
 Every other endpoint acts only on the signed-in user's data (`Authorization: Bearer <token>`); another user's ids return 404.

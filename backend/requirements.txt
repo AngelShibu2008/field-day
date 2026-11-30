@@ -8,6 +8,7 @@ ortools>=9.10
 numpy>=1.26
 google-genai>=1.0
 cryptography>=42
+PyJWT[crypto]>=2.8  # verifies Google ID tokens (Sign in with Google)
 # Radar (Phase 2): GRIB2 decoding (eccodes ships the ecCodes library in its wheel), projections, optical flow
 eccodes>=2.37
 pyproj>=3.6

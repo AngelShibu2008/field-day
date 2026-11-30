@@ -58,6 +58,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
+    public code?: string, // machine-readable reason, when the server gives one
   ) {
     super(message);
   }
@@ -97,8 +98,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       ? detail
       : Array.isArray(detail)
         ? detail.map((d: { msg?: string }) => d.msg).join("; ")
-        : `Request failed (${response.status})`;
-    throw new ApiError(message, response.status);
+        : typeof detail?.message === "string"
+          ? detail.message
+          : `Request failed (${response.status})`;
+    throw new ApiError(message, response.status, typeof detail?.code === "string" ? detail.code : undefined);
   }
   return data as T;
 }
@@ -107,7 +110,49 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export type TimeOfDay = "morning" | "midday" | "afternoon" | "evening";
 
-export type AuthUser = { id: number; email: string | null; display_name: string | null; timezone: string };
+export type AuthUser = {
+  id: number;
+  email: string | null;
+  display_name: string | null;
+  timezone: string;
+  google_linked?: boolean;
+};
+export type AuthResult = { token: string; user: AuthUser };
+export type GoogleSignInResult =
+  | ({ status: "signed_in" } & AuthResult)
+  | { status: "link_required"; email: string | null; google_name: string | null };
+
+// ── Sign in with Google: the tab keeps a random key so only it can finish the sign-in ──
+const GOOGLE_KEY = "sunpocket.googleSignIn";
+
+/** A new random key for this tab (sessionStorage survives the trip to Google and back). */
+export function newGoogleClientKey(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const key = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  try {
+    sessionStorage.setItem(GOOGLE_KEY, key);
+  } catch {
+    /* storage unavailable: the sign-in will fail safely */
+  }
+  return key;
+}
+
+export function googleClientKey(): string | null {
+  try {
+    return sessionStorage.getItem(GOOGLE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function clearGoogleClientKey() {
+  try {
+    sessionStorage.removeItem(GOOGLE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 export type User = { id: number; auth_subject: string; email: string | null; display_name: string | null; timezone: string };
 
 export type LocationResult = {
@@ -767,6 +812,13 @@ export const api = {
   login: (email: string, password: string) =>
     request<{ token: string; user: AuthUser }>("POST", "/api/auth/login", { email, password }),
   logoutAll: () => request<{ signed_out: boolean }>("POST", "/api/auth/logout-all"),
+  googleConfig: () => request<{ enabled: boolean; start_url: string }>("GET", "/api/auth/google/config"),
+  googleComplete: (code: string, client_key: string) =>
+    request<GoogleSignInResult>("POST", "/api/auth/google/complete", { code, client_key }),
+  googleLink: (code: string, client_key: string, password: string) =>
+    request<AuthResult>("POST", "/api/auth/google/link", { code, client_key, password, confirm: true }),
+  googleSeparate: (code: string, client_key: string) =>
+    request<AuthResult>("POST", "/api/auth/google/separate", { code, client_key }),
   updateMe: (patch: Partial<Pick<User, "email" | "display_name" | "timezone">>) => request<User>("PATCH", "/api/me", patch),
 
   searchLocations: (q: string) =>

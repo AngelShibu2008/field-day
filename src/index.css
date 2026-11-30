@@ -283,13 +283,13 @@
   flex: 1;
   background: var(--line);
 }
-.social-buttons {
-  display: flex;
-  gap: 12px;
-}
-.social-buttons button {
+.google-button {
   height: 50px;
-  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   border: 1px solid var(--line);
   border-radius: 100px;
   background: var(--white);
@@ -297,6 +297,53 @@
   font-family: "DM Sans:SemiBold";
   font-size: 13px;
   font-weight: 600;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.google-button:hover:not(:disabled) {
+  border-color: var(--berry);
+  box-shadow: 0 2px 10px rgb(66 42 53 / 8%);
+}
+.google-button:focus-visible {
+  outline: 3px solid var(--peach);
+  outline-offset: 2px;
+}
+.google-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.google-button[aria-busy="true"] {
+  opacity: 1;
+}
+.google-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--line);
+  border-top-color: var(--berry);
+  border-radius: 50%;
+  animation: google-spin 0.8s linear infinite;
+}
+@keyframes google-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .google-spinner {
+    animation-duration: 2.4s;
+  }
+}
+.social-block .auth-note {
+  text-align: center;
+}
+.link-alternatives {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.link-alternatives .text-button {
+  color: var(--berry);
+  font-size: 12px;
 }
 .switch-auth {
   text-align: center;
@@ -1323,6 +1370,7 @@
   }
   .auth-form,
   .social-block,
+  .link-alternatives,
   .switch-auth,
   .privacy,
   .promise {

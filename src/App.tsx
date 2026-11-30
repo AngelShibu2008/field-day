@@ -3,10 +3,12 @@ import {
   ActivityInfo,
   api,
   ApiError,
+  AuthResult,
   AvailabilityException,
   AvailabilityRule,
   CalendarStatus,
   Candidate,
+  clearGoogleClientKey,
   ChatMessage,
   ChatReply,
   ExceptionInput,
@@ -15,9 +17,11 @@ import {
   getLegacyEmail,
   getToken,
   Goal,
+  googleClientKey,
   GoalInput,
   Location,
   LocationResult,
+  newGoogleClientKey,
   Plan,
   PlanSession,
   PreferredConditions,
@@ -41,6 +45,27 @@ type Screen = "signin" | "signup" | "today" | "plan" | "review" | "weather" | "y
 type Unit = "C" | "F";
 type Prefs = { limits: WeatherLimits; preferred: PreferredConditions };
 type SignInHandler = (email: string, password: string, name?: string, isNew?: boolean) => void;
+
+/** Sign in with Google, as the sign-in and sign-up screens see it. */
+type GoogleAuth = { enabled: boolean | null; opening: boolean; start: () => void };
+/** A Google sign-in that matched an existing email/password account and needs confirmation. */
+type GoogleLinkRequest = { code: string; clientKey: string; email: string | null; googleName: string | null };
+
+const GOOGLE_ERRORS: Record<string, string> = {
+  cancelled: "Google sign-in was cancelled.",
+  expired: "That Google sign-in expired or was already used. Please try again.",
+  browser_mismatch: "Google sign-in has to finish in the same browser it started in. Please try again.",
+  invalid_token: "Google’s response couldn’t be verified, so you weren’t signed in. Please try again.",
+  token_exchange: "Google didn’t complete the sign-in. Please try again.",
+  google_unavailable: "Google couldn’t be reached. Please try again in a moment.",
+  google_error: "Google didn’t complete the sign-in. Please try again.",
+  linked_elsewhere:
+    "The Sunpocket account for this email is linked to a different Google account. Sign in with your email and password, or with that Google account.",
+  link_unavailable:
+    "An account with this email already exists, but it has no password to confirm it’s yours. Sign in the way you usually do.",
+  not_configured: "Google sign-in isn’t set up on this server yet. Use your email and password.",
+  invalid_request: "Google sign-in couldn’t start. Please try again.",
+};
 type Go = (screen: Screen) => void;
 
 // ── Small storage helpers (per-browser conveniences only) ──────────────────
@@ -497,10 +522,95 @@ function AuthDivider({ children }: { children: React.ReactNode }) {
   );
 }
 
-const socialNotReady = () =>
-  window.alert("Social sign-in isn't connected yet. Use your email for now.");
+function GoogleMark() {
+  return (
+    <svg className="google-mark" viewBox="0 0 48 48" width="18" height="18" aria-hidden="true">
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+    </svg>
+  );
+}
 
-function SignIn({ go, onSignIn, busy }: { go: Go; onSignIn: SignInHandler; busy: boolean }) {
+function GoogleButton({ google, divider }: { google: GoogleAuth; divider: string }) {
+  const unavailable = google.enabled === false;
+  return (
+    <div className="social-block">
+      <AuthDivider>{divider}</AuthDivider>
+      <button
+        type="button"
+        className="google-button"
+        onClick={google.start}
+        disabled={google.opening || unavailable || google.enabled === null}
+        aria-busy={google.opening}
+      >
+        {google.opening ? <span className="google-spinner" aria-hidden="true" /> : <GoogleMark />}
+        {google.opening ? "Opening Google…" : "Continue with Google"}
+      </button>
+      {unavailable && <small className="auth-note">Google sign-in isn’t set up on this server yet. Use your email and password.</small>}
+    </div>
+  );
+}
+
+function GoogleLinkScreen({
+  request,
+  busy,
+  onLink,
+  onSeparate,
+  onCancel,
+}: {
+  request: GoogleLinkRequest;
+  busy: boolean;
+  onLink: (password: string) => void;
+  onSeparate: () => void;
+  onCancel: () => void;
+}) {
+  const [confirmed, setConfirmed] = useState(false);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const password = String(new FormData(event.target as HTMLFormElement).get("password") ?? "");
+    if (confirmed && password) onLink(password);
+  };
+  return (
+    <main className="auth-screen">
+      <AuthHeader />
+      <section className="auth-intro signin-intro">
+        <p className="eyebrow">LINK YOUR GOOGLE ACCOUNT</p>
+        <h1>You already have an account.</h1>
+        <p>
+          A Sunpocket account already uses <strong>{request.email ?? "this email"}</strong>. To sign in with Google from now on,
+          confirm it’s yours with its password. Your plans, preferences and calendar connection stay as they are.
+        </p>
+      </section>
+      <form className="auth-form" onSubmit={submit}>
+        <label>
+          Sunpocket password for {request.email ?? "this account"}
+          <PasswordInput placeholder="Enter your password" />
+        </label>
+        <label className="terms">
+          <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+          <span>
+            Link Google{request.googleName ? ` (${request.googleName})` : ""} to this account, so I can sign in with either.
+          </span>
+        </label>
+        <PrimaryButton type="submit" icon="8197c.svg" disabled={busy || !confirmed}>
+          {busy ? "Linking…" : "Link and sign in"}
+        </PrimaryButton>
+      </form>
+      <div className="link-alternatives">
+        <button type="button" className="text-button" onClick={onSeparate} disabled={busy}>
+          Use a separate new account instead
+        </button>
+        <button type="button" className="text-button" onClick={onCancel} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+    </main>
+  );
+}
+
+function SignIn({ go, onSignIn, busy, google }: { go: Go; onSignIn: SignInHandler; busy: boolean; google: GoogleAuth }) {
   const legacyEmail = getLegacyEmail();
   const [email, setEmail] = useState(legacyEmail ?? "");
   const submit = (event: FormEvent) => {
@@ -560,13 +670,7 @@ function SignIn({ go, onSignIn, busy }: { go: Go; onSignIn: SignInHandler; busy:
           {busy ? "Signing in…" : "Sign in"}
         </PrimaryButton>
       </form>
-      <div className="social-block">
-        <AuthDivider>or continue with</AuthDivider>
-        <div className="social-buttons">
-          <button onClick={socialNotReady}>Google</button>
-          <button onClick={socialNotReady}>Apple</button>
-        </div>
-      </div>
+      <GoogleButton google={google} divider="or" />
       <p className="switch-auth">
         New to Sunpocket? <button onClick={() => go("signup")}>Create an account</button>
       </p>
@@ -575,7 +679,7 @@ function SignIn({ go, onSignIn, busy }: { go: Go; onSignIn: SignInHandler; busy:
   );
 }
 
-function SignUp({ go, onSignIn, busy }: { go: Go; onSignIn: SignInHandler; busy: boolean }) {
+function SignUp({ go, onSignIn, busy, google }: { go: Go; onSignIn: SignInHandler; busy: boolean; google: GoogleAuth }) {
   const [terms, setTerms] = useState(true);
   const [name, setName] = useState("");
   const [email, setEmail] = useState(getLegacyEmail() ?? "");
@@ -624,13 +728,7 @@ function SignUp({ go, onSignIn, busy }: { go: Go; onSignIn: SignInHandler; busy:
           {busy ? "Creating account…" : "Create account"}
         </PrimaryButton>
       </form>
-      <div className="social-block">
-        <AuthDivider>or sign up with</AuthDivider>
-        <div className="social-buttons">
-          <button onClick={socialNotReady}>Google</button>
-          <button onClick={socialNotReady}>Apple</button>
-        </div>
-      </div>
+      <GoogleButton google={google} divider="or" />
       <p className="switch-auth">
         Already have an account? <button onClick={() => go("signin")}>Sign in</button>
       </p>
@@ -2718,6 +2816,16 @@ export default function App() {
 
   // ── Actions ──
 
+  /** Every way of signing in ends here: same session token, then the dashboard. */
+  const finishAuth = (result: AuthResult, fallbackEmail = "") => {
+    setToken(result.token);
+    writeLocal("sunpocket.userId", null); // pre-password identity, no longer used
+    setEmail(result.user.email ?? fallbackEmail);
+    setDisplayName(result.user.display_name ?? "");
+    setSession(result.token);
+    go("today");
+  };
+
   const signIn = async (rawEmail: string, password: string, name?: string, isNew?: boolean) => {
     const email = rawEmail.trim().toLowerCase();
     if (!email || !password) return;
@@ -2725,13 +2833,94 @@ export default function App() {
       isNew ? api.register(email, password, name?.trim() || undefined) : api.login(email, password),
     );
     if (!result) return; // the error banner says why
-    setToken(result.token);
-    writeLocal("sunpocket.userId", null); // pre-password identity, no longer used
-    setEmail(result.user.email ?? email);
-    setDisplayName(result.user.display_name ?? "");
-    setSession(result.token);
-    go("today");
+    finishAuth(result, email);
   };
+
+  // ── Sign in with Google ──
+  const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null);
+  const [googleStartUrl, setGoogleStartUrl] = useState<string | null>(null);
+  const [googleOpening, setGoogleOpening] = useState(false);
+  const [googleLink, setGoogleLink] = useState<GoogleLinkRequest | null>(null);
+
+  useEffect(() => {
+    if (session) return;
+    api
+      .googleConfig()
+      .then((c) => {
+        setGoogleEnabled(c.enabled);
+        setGoogleStartUrl(c.start_url);
+      })
+      .catch(() => setGoogleEnabled(false));
+  }, [session]);
+
+  // Coming back with the browser's Back button from Google's page: the button works again.
+  useEffect(() => {
+    const reset = () => setGoogleOpening(false);
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
+
+  const startGoogle = () => {
+    if (!googleEnabled || !googleStartUrl) {
+      setError(GOOGLE_ERRORS.not_configured);
+      return;
+    }
+    setError(null);
+    setGoogleOpening(true);
+    const params = new URLSearchParams({
+      client_key: newGoogleClientKey(),
+      tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    window.location.assign(`${googleStartUrl}?${params}`);
+  };
+
+  // Google sends the browser back to /#google_code=… (or #google_error=…). The fragment never
+  // reaches a server; it's removed from the address bar straight away.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const code = params.get("google_code");
+    const failure = params.get("google_error");
+    if (!code && !failure) return;
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (failure) {
+      clearGoogleClientKey();
+      setError(GOOGLE_ERRORS[failure] ?? GOOGLE_ERRORS.invalid_request);
+      return;
+    }
+    const clientKey = googleClientKey();
+    if (!code || !clientKey) {
+      setError("Google sign-in has to finish in the tab it started in. Please try again.");
+      return;
+    }
+    run("Signing you in with Google…", () => api.googleComplete(code, clientKey)).then((r) => {
+      if (!r) return clearGoogleClientKey(); // the error banner says why
+      if (r.status === "signed_in") {
+        clearGoogleClientKey();
+        finishAuth(r);
+      } else {
+        setGoogleLink({ code, clientKey, email: r.email, googleName: r.google_name });
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const endGoogleLink = (result?: AuthResult) => {
+    setGoogleLink(null);
+    clearGoogleClientKey();
+    if (result) finishAuth(result);
+  };
+  const linkGoogle = async (password: string) => {
+    if (!googleLink) return;
+    const r = await run("Linking Google to your account…", () => api.googleLink(googleLink.code, googleLink.clientKey, password));
+    if (r) endGoogleLink(r);
+  };
+  const separateGoogle = async () => {
+    if (!googleLink) return;
+    const r = await run("Setting up your new account…", () => api.googleSeparate(googleLink.code, googleLink.clientKey));
+    if (r) endGoogleLink(r);
+  };
+
+  const google: GoogleAuth = { enabled: googleEnabled, opening: googleOpening, start: startGoogle };
 
   const clearUserState = useCallback(() => {
     setToken(null);
@@ -3080,8 +3269,20 @@ export default function App() {
           </button>
         </div>
       )}
-      {screen === "signin" && <SignIn go={go} onSignIn={signIn} busy={busy !== null} />}
-      {screen === "signup" && <SignUp go={go} onSignIn={signIn} busy={busy !== null} />}
+      {googleLink && !session ? (
+        <GoogleLinkScreen
+          request={googleLink}
+          busy={busy !== null}
+          onLink={linkGoogle}
+          onSeparate={separateGoogle}
+          onCancel={() => endGoogleLink()}
+        />
+      ) : (
+        <>
+          {screen === "signin" && <SignIn go={go} onSignIn={signIn} busy={busy !== null} google={google} />}
+          {screen === "signup" && <SignUp go={go} onSignIn={signIn} busy={busy !== null} google={google} />}
+        </>
+      )}
       {screen === "today" && (
         <Today
           go={go}
