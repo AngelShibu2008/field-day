@@ -266,10 +266,12 @@ class ReplanIn(BaseModel):
 class SessionUpdate(BaseModel):
     candidate_id: int | None = Field(None, description="Swap to another candidate in the plan")
     locked: bool | None = None
+    override: bool = Field(False, description="Allow a window outside the user's own weather limits (never safety limits)")
 
 
 class SessionCreate(BaseModel):
     candidate_id: int = Field(description="Candidate window in this plan to add as a run")
+    override: bool = Field(False, description="Allow a window outside the user's own weather limits (never safety limits)")
 
 
 class FeedbackIn(BaseModel):

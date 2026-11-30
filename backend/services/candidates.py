@@ -162,6 +162,42 @@ def local_datetime(day: date, minute: int, tz: ZoneInfo) -> datetime | None:
 # ── Window evaluation ──────────────────────────────────────────────────────
 
 
+# ── Safety limits ──────────────────────────────────────────────────────────
+# Mandatory: fixed thresholds that no user setting or manual pick can override, unlike the user's
+# own weather limits (rain, wind, temperature, daylight), which are preferences the user may
+# override for a session they choose by hand, after a warning.
+SAFETY_FEELS_HOT_C = 40.0  # extreme heat stress
+SAFETY_FEELS_COLD_C = -25.0  # frostbite risk within minutes
+SAFETY_WIND_KPH = 60.0  # gale-force sustained wind
+SAFETY_GUST_KPH = 80.0  # damaging gusts
+
+
+def safety_hazards(features: dict[str, Any], condition_texts: list[str] | None = None) -> list[str]:
+    """Hazards that make a window unsafe regardless of the user's limits (empty if none)."""
+    out: list[str] = []
+    if any("thunder" in (t or "").lower() for t in condition_texts or []):
+        out.append("thunderstorm forecast")
+    if features.get("feelslike_max_c", 0) > SAFETY_FEELS_HOT_C:
+        out.append(f"extreme heat (feels like {features['feelslike_max_c']:.0f}°C)")
+    if features.get("feelslike_min_c", 0) < SAFETY_FEELS_COLD_C:
+        out.append(f"extreme cold (feels like {features['feelslike_min_c']:.0f}°C)")
+    if features.get("wind_kph_max", 0) > SAFETY_WIND_KPH:
+        out.append(f"dangerous wind ({features['wind_kph_max']:.0f} kph)")
+    if features.get("gust_kph_max", 0) > SAFETY_GUST_KPH:
+        out.append(f"dangerous gusts ({features['gust_kph_max']:.0f} kph)")
+    return out
+
+
+def hazards_of(candidate: Any) -> list[str]:
+    """Stored hazards, or (for windows evaluated before this existed) ones derivable from features."""
+    display = candidate.display or {}
+    if "safety" in display:
+        return list(display["safety"])
+    if display.get("provisional"):
+        return []
+    return safety_hazards(candidate.features or {})
+
+
 def _mean(values: list[float]) -> float:
     return sum(values) / len(values)
 
@@ -276,6 +312,8 @@ def evaluate_window(
             violations.append(f"feels like {features['feelslike_max_c']:.0f}°C > {limits.max_feelslike_c:.0f}°C")
     if limits.require_daylight and daylight_known and (start_min < sunrise or end_min > sunset):
         violations.append("outside daylight")
+    hazards = [] if provisional else safety_hazards(features, [h.get("condition_text") for h in hours])
+    violations.extend(f"unsafe: {h}" for h in hazards)
 
     first = hours[0]
     display = {
@@ -288,6 +326,7 @@ def evaluate_window(
         "condition_icon": None if provisional else first["condition_icon"],
         "hours": [h["time_epoch"] for h in hours],
         "provisional": provisional,
+        "safety": hazards,
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
     }
     return CandidateDraft(

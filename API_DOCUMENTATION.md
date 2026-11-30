@@ -78,8 +78,9 @@ Every other endpoint acts only on the signed-in user's data (`Authorization: Bea
 | ✅ | `GET /api/plans/{id}/alternatives`, `POST /api/plans/{id}/alternatives/{profile}` | five objective profiles re-solved on the plan's candidates; adopting one creates a *proposed* version |
 | ✅ | `GET /api/plans/{id}/what-if?candidate_id=` | force a window, re-solve, compare feasibility, objective, goal, risk, required changes |
 | ✅ | `GET /api/plans/{id}/solvers` | greedy / penalty / lexicographic / stochastic / CVaR / stability-aware on the same candidates, with the same metrics |
-| ✅ | `PATCH /api/plans/{id}/sessions/{sid}` (alias `PATCH /api/sessions/{sid}`) `{candidate_id?, locked?}` | user-picked times are locked |
-| ✅ | `POST /api/plans/{id}/sessions` `{candidate_id}`, `DELETE /api/sessions/{sid}` | add / remove a session |
+| ✅ | `PATCH /api/plans/{id}/sessions/{sid}` (alias `PATCH /api/sessions/{sid}`) `{candidate_id?, locked?, override?}` | user-picked times are locked. A window outside the user's own weather limits needs `override: true` (409 otherwise). Safety hazards (thunderstorm, extreme heat or cold, gale-force wind or gusts) and clashes are always 409 |
+| ✅ | `POST /api/plans/{id}/sessions` `{candidate_id, override?}`, `DELETE /api/sessions/{sid}` | add / remove a session |
+| ✅ | `GET /api/plans/{id}/options?session_id=&goal_id=` | every day of the 7-day horizon and every window, each with `status` (`recommended`, `ok`, `warning` = outside your limits and overridable, `blocked`, `taken` or `current`), `warnings`, `blocked_reasons`, `risk_warning`, `suitability`, plus each day's best pick and a `note` when nothing is choosable. Read-only |
 | ✅ | `GET /api/plans/{id}/explain` | sessions with utility, higher-ranked windows not chosen and why, solver status/objective/bound/runtime, greedy baseline |
 | ✅ | `GET /api/plans/{id}/export.ics` | RFC 5545 calendar file |
 
@@ -114,6 +115,10 @@ contributions) and `risk` (ensemble feasibility fraction, expected utility, expo
 | ✅ | `POST /api/calendar/events` `{session_id, confirm: true}` | idempotent; 400 without `confirm`, 403 without write scope |
 | ✅ | `PATCH /api/calendar/events/{event_id}` `{confirm: true, session_id?}` | app-created events only |
 | ✅ | `DELETE /api/calendar/events/{event_id}?confirm=true` | app-created events only |
+| ✅ | `POST /api/calendar/export/preview` `{plan_id, session_ids?}` | events an export would `create`, `update` or leave `unchanged`, plus `stale` app events from older plan versions. Writes nothing |
+| ✅ | `POST /api/calendar/export` `{plan_id, session_ids?, remove_event_ids?, confirm: true}` | accepted plans only; 400 without `confirm`, 403 without write scope. An event already at the same time is reused instead of duplicated, and only stale events from the preview can be removed |
+
+Sunpocket's own events are never imported back as commitments. Event import skips them by their private property. With freeBusy, a busy block is ignored only when it is made up entirely of exported sessions, so a real meeting next to or over a session still counts.
 | ✅ | `DELETE /api/calendar/connection` | revokes the token, deletes stored tokens and busy times |
 
 ## Assistant (Gemini)

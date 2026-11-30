@@ -268,7 +268,9 @@ def sync_busy(db: Session, user: User, days: int = 7, calendars: list[str] | Non
     db.execute(delete(AvailabilityException).where(AvailabilityException.user_id == user.id,
                                                    AvailabilityException.source == "google_busy"))
     tz = _user_tz(user)
-    for s_, e_ in merged:
+    own = [(e.start_epoch, e.end_epoch) for e in db.scalars(select(CalendarEvent).where(
+        CalendarEvent.user_id == user.id, CalendarEvent.status == "active"))]
+    for s_, e_ in without_own_blocks(merged, own):  # our exported sessions aren't commitments
         ext = f"busy:{s_}-{e_}"
         db.add(AvailabilityException(user_id=user.id, source="google_busy", external_id=ext, kind="blocked",
                                      title=None, start_epoch=s_, end_epoch=e_, blocking=True, excluded=ext in excluded,
@@ -280,8 +282,13 @@ def sync_busy(db: Session, user: User, days: int = 7, calendars: list[str] | Non
 
 
 def busy_intervals(db: Session, user_id: int, start: int, end: int) -> list[tuple[int, int]]:
-    """Blocking, not-excluded Google commitments (imported events or freeBusy blocks), merged."""
-    rows = db.scalars(
+    """Blocking, not-excluded Google commitments (imported events or freeBusy blocks), merged.
+
+    freeBusy blocks include the events this app exported; blocks made up only of those are
+    ignored (imported events already skip them by their private property). A real event at
+    exactly an exported session's time is indistinguishable in freeBusy; event import isn't.
+    """
+    rows = list(db.scalars(
         select(AvailabilityException).where(
             AvailabilityException.user_id == user_id,
             AvailabilityException.source.in_(GOOGLE_SOURCES),
@@ -290,8 +297,13 @@ def busy_intervals(db: Session, user_id: int, start: int, end: int) -> list[tupl
             AvailabilityException.end_epoch > start,
             AvailabilityException.start_epoch < end,
         )
-    )
-    return intervals.merge((r.start_epoch, r.end_epoch) for r in rows)
+    ))
+    own = [(e.start_epoch, e.end_epoch) for e in db.scalars(select(CalendarEvent).where(
+        CalendarEvent.user_id == user_id, CalendarEvent.status == "active",
+        CalendarEvent.end_epoch > start, CalendarEvent.start_epoch < end))]
+    imported = [(r.start_epoch, r.end_epoch) for r in rows if r.source == "google"]
+    free_busy = without_own_blocks(intervals.merge((r.start_epoch, r.end_epoch) for r in rows if r.source == "google_busy"), own)
+    return intervals.merge(imported + free_busy)
 
 
 # ── Event import (calendar.events.readonly) ─────────────────────────────────
@@ -330,6 +342,29 @@ def _event_times(ev: dict[str, Any], cal_tz: str) -> tuple[int, int, bool] | Non
         b = datetime.fromisoformat(en["date"]).replace(tzinfo=zone)
         return int(a.timestamp()), int(b.timestamp()), True
     return None
+
+
+APP_PROPERTY = "fieldday_session"  # private extended property on events this app created
+
+
+def is_app_event(ev: dict[str, Any], own_ids: set[str] = frozenset()) -> bool:
+    """An event Sunpocket created (re-importing it would make a session clash with itself)."""
+    private = ((ev.get("extendedProperties") or {}).get("private") or {})
+    return APP_PROPERTY in private or ev.get("id") in own_ids
+
+
+def without_own_blocks(blocks: list[tuple[int, int]], own: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """freeBusy blocks minus those made up *only* of our exported sessions.
+
+    freeBusy merges everything, so a block that also contains other busy time is kept whole:
+    a real meeting next to or over a session is never hidden (at worst a meeting right before
+    a session also flags that session, which buffers usually do anyway).
+    """
+    return [b for b in blocks if intervals.subtract([b], own)]
+
+
+def own_event_ids(db: Session, user_id: int) -> set[str]:
+    return set(db.scalars(select(CalendarEvent.google_event_id).where(CalendarEvent.user_id == user_id)))
 
 
 def classify(ev: dict[str, Any]) -> tuple[bool, str | None]:
@@ -387,7 +422,8 @@ def import_events(db: Session, user: User, days: int | None = None) -> dict[str,
     horizon = days or (s.planning_horizon_days + 1)
     time_min, time_max = now - timedelta(days=1), now + timedelta(days=horizon)
     tz = _user_tz(user)
-    counts = {"added": 0, "updated": 0, "removed": 0, "unchanged": 0}
+    counts = {"added": 0, "updated": 0, "removed": 0, "unchanged": 0, "own_skipped": 0}
+    own_ids = own_event_ids(db, user.id)
     changed: list[tuple[int, int]] = []
     errors: list[str] = []
     ok_calendars: list[str] = []
@@ -404,6 +440,9 @@ def import_events(db: Session, user: User, days: int | None = None) -> dict[str,
         seen: set[str] = set()
         for ev in items:
             if ev.get("status") == "cancelled":
+                continue
+            if is_app_event(ev, own_ids):  # our own exported session: not a commitment
+                counts["own_skipped"] += 1
                 continue
             times = _event_times(ev, cal_tz)
             if times is None or times[1] <= times[0]:
@@ -573,3 +612,85 @@ def delete_event(db: Session, user: User, google_event_id: str) -> None:
         raise CalendarError(f"Google Calendar couldn't delete the event ({resp.status_code}).", 502)
     row.status = "deleted"
     db.commit()
+
+
+# ── Export a plan (preview, then confirmed write) ───────────────────────────
+
+
+def _local(epoch: int, tz: str) -> str:
+    return datetime.fromtimestamp(epoch, ZoneInfo(tz)).isoformat()
+
+
+def export_plan(db: Session, user: User, plan: Any, session_ids: list[int] | None = None, *,
+                apply: bool = False, remove_event_ids: list[str] = ()) -> dict[str, Any]:
+    """What exporting `plan` would do (apply=False), or do it (apply=True, after user confirmation).
+
+    Per upcoming session: `create`, `update` (its event exists at another time, or an event from an
+    earlier plan version sits at exactly this time and is reused instead of duplicated), or
+    `unchanged`. `stale`: active events this app created for sessions no longer in this plan
+    (e.g. an older plan version); they're removed only if listed in `remove_event_ids`.
+    """
+    now = int(datetime.now(timezone.utc).timestamp())
+    tz = plan.location.timezone
+    upcoming = sorted((s for s in plan.sessions if s.candidate.start_epoch > now), key=lambda s: s.candidate.start_epoch)
+    wanted = [s for s in upcoming if session_ids is None or s.id in set(session_ids)]
+    tracked = list(db.scalars(select(CalendarEvent).where(CalendarEvent.user_id == user.id, CalendarEvent.status == "active")))
+    plan_session_ids = {s.id for s in plan.sessions}
+    by_session = {e.session_id: e for e in tracked}
+    reusable = {(e.start_epoch, e.end_epoch): e for e in tracked if e.session_id not in plan_session_ids and e.end_epoch > now}
+    events, reused = [], set()
+    for s in wanted:
+        c = s.candidate
+        row = by_session.get(s.id)
+        if row is None and (c.start_epoch, c.end_epoch) in reusable:
+            row = reusable[(c.start_epoch, c.end_epoch)]
+            reused.add(row.google_event_id)
+        if row is None:
+            action = "create"
+        elif row.session_id == s.id and (row.start_epoch, row.end_epoch) == (c.start_epoch, c.end_epoch):
+            action = "unchanged"
+        else:
+            action = "update"
+        body = _event_body(s, plan)
+        events.append({"session_id": s.id, "action": action, "event_id": row.google_event_id if row else None,
+                       "summary": body["summary"], "description": body["description"],
+                       "start_local": _local(c.start_epoch, tz), "end_local": _local(c.end_epoch, tz)})
+    stale = [{"event_id": e.google_event_id, "start_local": _local(e.start_epoch, tz), "end_local": _local(e.end_epoch, tz),
+              "reason": "from an older version of your plan" if e.plan_id != plan.id else "session removed from this plan"}
+             for e in tracked if e.session_id not in plan_session_ids and e.end_epoch > now and e.google_event_id not in reused]
+    conn = get_connection(db, user)
+    out = {
+        "plan_id": plan.id, "plan_status": plan.status, "timezone": tz,
+        "configured": get_settings().google_configured, "connected": conn is not None,
+        "can_write": has_scope(conn, SCOPE_EVENTS), "calendar": "primary",
+        "events": events, "stale": stale,
+        "summary": {a: sum(1 for e in events if e["action"] == a) for a in ("create", "update", "unchanged")},
+    }
+    if not apply:
+        return out
+    if plan.status != "accepted":
+        raise CalendarError("Accept the plan before adding it to Google Calendar.", 409)
+    _writable(db, user)
+    sessions = {s.id: s for s in wanted}
+    done = {"created": 0, "updated": 0, "unchanged": 0, "removed": 0}
+    for e in events:
+        s = sessions[e["session_id"]]
+        if e["action"] == "create":
+            create_event(db, user, s, plan)
+            done["created"] += 1
+        elif e["action"] == "update":
+            row = _tracked(db, user, e["event_id"])
+            if row.session_id != s.id:  # reuse an older version's event: free the (user, session) slot
+                db.execute(delete(CalendarEvent).where(CalendarEvent.user_id == user.id, CalendarEvent.session_id == s.id,
+                                                       CalendarEvent.status != "active"))
+            update_event(db, user, e["event_id"], s, plan)
+            done["updated"] += 1
+        else:
+            done["unchanged"] += 1
+    stale_ids = {x["event_id"] for x in stale}
+    for event_id in remove_event_ids:
+        if event_id not in stale_ids:
+            raise CalendarError("Only events from older plan versions can be removed here.", 400)
+        delete_event(db, user, event_id)
+        done["removed"] += 1
+    return {**out, "applied": done}

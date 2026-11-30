@@ -328,6 +328,7 @@ export type Candidate = {
   tentative: boolean; // same as provisional (spec name)
   utility: Utility | null; // null on plans created before utility scoring
   violations: string[];
+  safety?: string[]; // mandatory safety hazards (never overridable)
   score: number | null;
   rank: number | null;
   goal_id?: number | null;
@@ -358,12 +359,59 @@ export type PlanSession = Candidate & {
   id: number; // session id
   candidate_id: number;
   locked: boolean;
+  overridden?: string[]; // limits the user chose to override for this session
   outcome?: string | null;
   goal_id?: number;
   activity?: string;
   activity_label?: string;
   explanation: string | null;
   alternatives: Candidate[];
+};
+
+export type SlotStatus = "recommended" | "ok" | "warning" | "blocked" | "taken" | "current";
+
+export type OptionSlot = Candidate & {
+  status: SlotStatus;
+  selectable: boolean;
+  needs_override: boolean;
+  warnings: string[]; // own weather limits this window breaks (overridable)
+  blocked_reasons: string[]; // safety or scheduling reasons it can't be chosen
+  risk_warning: string | null;
+  suitability: number | null; // utility 0–1
+  activity_label: string | null;
+};
+
+export type OptionDay = {
+  date: string;
+  slots: OptionSlot[];
+  best_candidate_id: number | null;
+  best_status: SlotStatus | null;
+  recommended_ids: number[];
+  note: string | null;
+};
+
+export type PlanOptions = { plan_id: number; session_id: number | null; timezone: string; days: OptionDay[] };
+
+export type ExportEvent = {
+  session_id: number;
+  action: "create" | "update" | "unchanged";
+  event_id: string | null;
+  summary: string;
+  description: string;
+  start_local: string;
+  end_local: string;
+};
+
+export type ExportPreview = {
+  plan_id: number;
+  plan_status: Plan["status"];
+  configured: boolean;
+  connected: boolean;
+  can_write: boolean;
+  events: ExportEvent[];
+  stale: { event_id: string; start_local: string; end_local: string; reason: string }[];
+  summary: { create: number; update: number; unchanged: number };
+  applied?: { created: number; updated: number; unchanged: number; removed: number };
 };
 
 export type PlanChange = {
@@ -759,10 +807,12 @@ export const api = {
     request<Plan>("GET", `/api/plans/${id}${includeCandidates ? "?include_candidates=true" : ""}`),
   acceptPlan: (id: number) => request<Plan>("POST", `/api/plans/${id}/accept`),
   refreshPlan: (id: number) => request<Plan>("POST", `/api/plans/${id}/refresh`),
-  updateSession: (id: number, patch: { candidate_id?: number; locked?: boolean }) =>
+  updateSession: (id: number, patch: { candidate_id?: number; locked?: boolean; override?: boolean }) =>
     request<Plan>("PATCH", `/api/sessions/${id}`, patch),
-  addSession: (planId: number, candidate_id: number) =>
-    request<Plan>("POST", `/api/plans/${planId}/sessions`, { candidate_id }),
+  addSession: (planId: number, candidate_id: number, override = false) =>
+    request<Plan>("POST", `/api/plans/${planId}/sessions`, { candidate_id, override }),
+  planOptions: (planId: number, sessionId?: number) =>
+    request<PlanOptions>("GET", `/api/plans/${planId}/options${sessionId !== undefined ? `?session_id=${sessionId}` : ""}`),
   deleteSession: (id: number) => request<Plan>("DELETE", `/api/sessions/${id}`),
   /** iCalendar text for a plan; the caller turns it into a download. */
   exportIcs: async (planId: number) => {
@@ -783,6 +833,10 @@ export const api = {
   calendars: () => request<{ id: string; summary: string; primary: boolean; selected: boolean }[]>("GET", "/api/calendar/calendars"),
   selectCalendars: (calendars: string[]) => request<{ selected_calendars: string[] }>("PUT", "/api/calendar/calendars", { calendars }),
   calendarDisconnect: () => request<void>("DELETE", "/api/calendar/connection"),
+  calendarExportPreview: (plan_id: number, session_ids?: number[]) =>
+    request<ExportPreview>("POST", "/api/calendar/export/preview", { plan_id, session_ids }),
+  calendarExport: (plan_id: number, session_ids: number[], remove_event_ids: string[]) =>
+    request<ExportPreview>("POST", "/api/calendar/export", { plan_id, session_ids, remove_event_ids, confirm: true }),
   calendarAddEvent: (session_id: number) =>
     request<{ event_id: string; created: boolean }>("POST", "/api/calendar/events", { session_id, confirm: true }),
 

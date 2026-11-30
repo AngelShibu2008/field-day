@@ -37,7 +37,7 @@ def session_explanation(candidate: Any, *, locked: bool, eligible_count: int) ->
     if locked:
         parts.append("Locked by you.")
         if candidate.violations:
-            parts.append("Heads up: " + "; ".join(candidate.violations) + ".")
+            parts.append("You chose this time outside your weather limits: " + "; ".join(candidate.violations) + ".")
     if d.get("provisional"):
         parts.append("No forecast for this day yet, so the time is tentative and was chosen for your availability and daylight.")
         if f.get("in_preferred_time"):

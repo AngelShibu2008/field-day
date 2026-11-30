@@ -1049,6 +1049,7 @@ export function InsightsScreen({
   tab,
   setTab,
   onOpenPlan,
+  exportPanel,
 }: {
   plan: Plan | null;
   locationId: number | null;
@@ -1057,6 +1058,7 @@ export function InsightsScreen({
   tab: InsightsTab;
   setTab: (t: InsightsTab) => void;
   onOpenPlan: (p: Plan) => void;
+  exportPanel?: React.ReactNode; // Google Calendar export of the accepted plan
 }) {
   const tabs: { id: InsightsTab; label: string }[] = [
     { id: "calendar", label: "Calendar" },
@@ -1077,7 +1079,12 @@ export function InsightsScreen({
           </button>
         ))}
       </div>
-      {tab === "calendar" && <CalendarDashboard plan={plan} onAdopt={onOpenPlan} />}
+      {tab === "calendar" && (
+        <>
+          {exportPanel && <section className="ins-export">{exportPanel}</section>}
+          <CalendarDashboard plan={plan} onAdopt={onOpenPlan} />
+        </>
+      )}
       {tab === "risk" && <RiskDashboard plan={plan} onProposed={onOpenPlan} />}
       {tab === "why" && <ExplainDashboard plan={plan} />}
       {tab === "preferences" && <PreferenceDashboard locationId={locationId} goalId={goalId} activity={activity} />}

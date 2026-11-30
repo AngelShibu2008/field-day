@@ -1,7 +1,7 @@
 """Plan pipeline: forecast → candidates → features → ranking → CP-SAT → validation → explanations."""
 
 import logging
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -66,7 +66,10 @@ def to_opt(c: Any, key: int | None = None, forced: bool = False, group: Any = No
 
 def compatible(c: Candidate, others: list[Candidate], plan_or_goal: Any) -> bool:
     """Could `c` sit next to the plan's other sessions? Overlap is checked across all activities;
-    recovery and the daily limit only within the same goal (activity-specific)."""
+    recovery and the daily limit only within the same goal (activity-specific).
+
+    Only clashes count here: the weather limits are checked by the callers (eligibility, or an
+    explicit override), and the weekly target may be exceeded by a manual pick."""
     if isinstance(plan_or_goal, Plan):
         rules = plan_rules(plan_or_goal)
         grp = lambda x: group_of(plan_or_goal, x)  # noqa: E731
@@ -74,7 +77,8 @@ def compatible(c: Candidate, others: list[Candidate], plan_or_goal: Any) -> bool
         rules = rules_for(plan_or_goal)
         grp = lambda x: None  # noqa: E731
     trial = [to_opt(o, group=grp(o)) for o in others] + [to_opt(c, group=grp(c))]
-    return not [v for v in optimizer.validate_schedule(trial, rules) if v["severity"] == "error" and v["code"] != "too_many"]
+    return not [v for v in optimizer.validate_schedule(trial, rules)
+                if v["severity"] == "error" and v["code"] not in ("too_many", "weather")]
 
 
 def alternatives_for(session_candidate: Candidate, others: list[Candidate], pool: list[Candidate], plan_or_goal: Any) -> list[int]:
@@ -274,6 +278,7 @@ def build_plan(
     parent_goal = lambda s: s.goal_id or parent.goal_id  # noqa: E731
 
     drafts: list[Any] = []
+    safety_released: list[str] = []
     score_of: dict[int, float] = {}
     rankers: dict[int, Any] = {}
     goal_loc: dict[int, Location] = {}
@@ -307,6 +312,10 @@ def build_plan(
                 if draft is None:  # outside the new horizon: keep the old snapshot
                     draft = cand.CandidateDraft(old.start_epoch, old.end_epoch, dict(old.features), dict(old.display),
                                                 old.eligible, list(old.violations or []))
+                hazards = [] if started else (draft.display or {}).get("safety") or []
+                if hazards:  # a pick that became unsafe is not kept; the optimizer may move it
+                    safety_released.append(f"{explain.when(draft.display)} ({'; '.join(hazards)})")
+                    continue
                 draft.forced = True
                 if key not in by_window:
                     g_drafts.append(draft)
@@ -499,6 +508,9 @@ def build_plan(
             notes.append(n)
     if scen_note:
         notes.append(scen_note)
+    if safety_released:
+        notes.append("A time you picked is no longer safe in the latest forecast, so it wasn't kept: "
+                     + ", ".join(safety_released) + ".")
     plan.notes = " ".join(dict.fromkeys(notes)) or None
     explain_plan_sessions(plan, sessions)
     db.flush()
@@ -562,21 +574,140 @@ def ensure_editable(plan: Plan) -> None:
         raise PlanEditError("This plan was replaced by a newer version. Open your current plan.")
 
 
-def usable_candidate(db: Session, plan: Plan, candidate_id: int, others: list[Candidate], goal_id: int | None = None) -> Candidate:
-    """A window a session may move to: in this plan (same goal), eligible, not started, no clash."""
+def soft_violations(c: Candidate) -> list[str]:
+    """The user's own weather/daylight limits a window breaks (overridable by a manual pick)."""
+    return [v for v in (c.violations or []) if not v.startswith("unsafe: ")]
+
+
+def usable_candidate(db: Session, plan: Plan, candidate_id: int, others: list[Candidate], goal_id: int | None = None,
+                     override: bool = False) -> Candidate:
+    """A window a session may move to: in this plan (same goal), safe, not started, no clash, and
+    within the user's weather limits unless the user explicitly overrides them (`override`).
+
+    Mandatory (never overridable): safety hazards, the session's own activity, start in the
+    future, and no clash with other sessions (overlap, buffers, recovery, per-day limit).
+    Calendar commitments and planning hours are already excluded when windows are generated.
+    """
     c = db.get(Candidate, candidate_id)
     if c is None or c.plan_id != plan.id:
         raise PlanEditError("That time isn't part of this plan", 404)
     if goal_id is not None and (c.goal_id or plan.goal_id) != goal_id:
         raise PlanEditError("That window belongs to a different activity.")
-    if not c.eligible:
-        raise PlanEditError("That time breaks one of your weather or daylight limits: " + "; ".join(c.violations or []))
+    hazards = cand.hazards_of(c)
+    if hazards:
+        raise PlanEditError("That time isn't safe, so it can't be chosen: " + "; ".join(hazards))
+    if not c.eligible and not override:
+        raise PlanEditError("That time breaks one of your weather or daylight limits: " + "; ".join(soft_violations(c))
+                            + ". Choose it anyway to override your limits for this session.")
     if c.start_epoch <= datetime.now(timezone.utc).timestamp():
         raise PlanEditError("That time has already started. Pick a later one.")
     if not compatible(c, others, plan):
         rule = " or breaks the per-day limit" if rules_for(goal_for(plan, c)).max_per_day else ""
         raise PlanEditError(f"That time overlaps another session (including buffers and recovery){rule}.")
     return c
+
+
+RECOMMENDED_PER_DAY = 2  # best in-limit windows per day and activity shown in the Recommended view
+RISK_WARNING_P_FEASIBLE = 0.7  # warn when fewer ensemble scenarios than this keep the window in-limit
+
+
+def plan_options(plan: Plan, serialize: Any, session_id: int | None = None, goal_id: int | None = None) -> dict[str, Any]:
+    """Every day of the planning horizon and every window, classified for manual picking.
+
+    Classification only: it never changes the plan. The optimizer's own choice is untouched;
+    `recommended` marks the best in-limit windows so the UI can offer a Recommended view.
+    `serialize(candidate)` gives each slot the same fields as the plan endpoints.
+    """
+    tz = ZoneInfo(plan.location.timezone)
+    now = datetime.now(timezone.utc).timestamp()
+    moving = next((s for s in plan.sessions if s.id == session_id), None) if session_id is not None else None
+    if session_id is not None and moving is None:
+        raise PlanEditError("That session isn't in this plan", 404)
+    want_goal = (moving.goal_id or moving.candidate.goal_id or plan.goal_id) if moving else goal_id
+    others = [s.candidate for s in plan.sessions if s is not moving]
+    taken = {s.candidate_id: s for s in plan.sessions}
+    goals = {g.id: g for g in goals_of(plan)}
+
+    def gid(c: Candidate) -> int:
+        return c.goal_id or plan.goal_id
+
+    pool = [c for c in plan.candidates if c.start_epoch > now and (want_goal is None or gid(c) == want_goal)]
+    # Recommended: the best in-limit windows per (day, activity) by the plan's own score.
+    best_per_day: dict[tuple[str, int], list[Candidate]] = {}
+    for c in sorted((c for c in pool if c.eligible), key=lambda c: -(c.score or 0)):
+        key = (c.display.get("local_date"), gid(c))
+        best_per_day.setdefault(key, [])
+        if len(best_per_day[key]) < RECOMMENDED_PER_DAY and c.id not in taken and compatible(c, others, plan):
+            best_per_day[key].append(c)
+    recommended = {c.id for lst in best_per_day.values() for c in lst}
+
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    for c in sorted(pool, key=lambda c: (c.start_epoch, gid(c))):
+        hazards = cand.hazards_of(c)
+        blocked: list[str] = []
+        status = "ok"
+        if moving is not None and c.id == moving.candidate_id:
+            status = "current"
+        elif c.id in taken:
+            status, blocked = "taken", ["already in your plan"]
+        elif hazards:
+            status, blocked = "blocked", [f"unsafe: {h}" for h in hazards]
+        elif not compatible(c, others, plan):
+            g = goals.get(gid(c))
+            rule = " or daily limit" if g is not None and rules_for(g).max_per_day else ""
+            status, blocked = "blocked", [f"too close to another session (overlap, buffers, recovery{rule})"]
+        elif not c.eligible:
+            status = "warning"
+        elif c.id in recommended:
+            status = "recommended"
+        risk = (c.display or {}).get("risk") or {}
+        p_ok = risk.get("p_feasible")
+        risk_warning = (f"Only {round(p_ok * 100)}% of forecast scenarios keep this time within your limits"
+                        if isinstance(p_ok, (int, float)) and p_ok < RISK_WARNING_P_FEASIBLE and status != "blocked" else None)
+        g = goals.get(gid(c))
+        by_day.setdefault(c.display.get("local_date"), []).append({
+            **serialize(c),
+            "status": status,
+            "selectable": status in ("recommended", "ok", "warning"),
+            "needs_override": status == "warning",
+            "warnings": soft_violations(c) if status == "warning" else [],
+            "blocked_reasons": blocked,
+            "risk_warning": risk_warning,
+            "suitability": (c.display.get("utility") or {}).get("total"),
+            "activity_label": (g.label or activities.label(g.activity)) if g else None,
+        })
+
+    s = get_settings()
+    today = datetime.fromtimestamp(now, tz).date()
+    days = []
+    order = {"recommended": 0, "ok": 1, "warning": 2}
+    for i in range(s.planning_horizon_days):
+        d = (today + timedelta(days=i)).isoformat()
+        slots = by_day.get(d, [])
+        choosable = [x for x in slots if x["selectable"]]
+        best = min(choosable, key=lambda x: (order[x["status"]], -(x["suitability"] or 0), x["start"]), default=None)
+        if slots:
+            unsafe = any(x["status"] == "blocked" and x["blocked_reasons"][0].startswith("unsafe") for x in slots)
+            if choosable:
+                note = None
+            elif any(x["status"] in ("taken", "current") for x in slots) or not unsafe:
+                note = "Another session already uses this day (your one-per-day, recovery or overlap rules)."
+            else:
+                first = next(x for x in slots if x["blocked_reasons"] and x["blocked_reasons"][0].startswith("unsafe"))
+                note = "Not safe to go: " + first["blocked_reasons"][0].removeprefix("unsafe: ") + "."
+        elif d < plan.range_start.isoformat() or d > plan.range_end.isoformat():
+            note = "Outside this plan's dates. Re-plan to include this day."
+        else:
+            note = "No open window: outside your planning hours, busy in your calendar, or already over."
+        days.append({
+            "date": d,
+            "slots": slots,
+            "best_candidate_id": best["id"] if best else None,
+            "best_status": best["status"] if best else None,
+            "recommended_ids": [x["id"] for x in slots if x["status"] == "recommended"],
+            "note": note,
+        })
+    return {"plan_id": plan.id, "session_id": session_id, "goal_id": want_goal, "timezone": tz.key, "days": days}
 
 
 def refresh_alternatives(plan: Plan) -> None:
@@ -586,12 +717,14 @@ def refresh_alternatives(plan: Plan) -> None:
         s.alternative_ids = alternatives_for(s.candidate, rest, plan.candidates, plan)
 
 
-def move_session(db: Session, plan: Plan, session: PlannedSession, candidate_id: int, source: str = "user") -> None:
+def move_session(db: Session, plan: Plan, session: PlannedSession, candidate_id: int, source: str = "user",
+                 override: bool = False) -> None:
     """Move a session to another window; the user's pick is locked so refreshes keep it."""
     ensure_editable(plan)
     others = [s.candidate for s in plan.sessions if s.id != session.id]
     old = session.candidate
-    session.candidate = usable_candidate(db, plan, candidate_id, others, session.goal_id or session.candidate.goal_id or plan.goal_id)
+    session.candidate = usable_candidate(db, plan, candidate_id, others,
+                                         session.goal_id or session.candidate.goal_id or plan.goal_id, override)
     session.locked = True
     refresh_alternatives(plan)
     explain_plan_sessions(plan, [session])
@@ -600,12 +733,12 @@ def move_session(db: Session, plan: Plan, session: PlannedSession, candidate_id:
     prefs.log_impressions(db, plan)
 
 
-def add_session(db: Session, plan: Plan, candidate_id: int, source: str = "user") -> PlannedSession:
+def add_session(db: Session, plan: Plan, candidate_id: int, source: str = "user", override: bool = False) -> PlannedSession:
     ensure_editable(plan)
     others = [s.candidate for s in plan.sessions]
     if any(c.id == candidate_id for c in others):
         raise PlanEditError("That time is already in your plan")
-    c = usable_candidate(db, plan, candidate_id, others)
+    c = usable_candidate(db, plan, candidate_id, others, override=override)
     session = PlannedSession(candidate=c, goal_id=c.goal_id, locked=True)
     plan.sessions.append(session)
     refresh_alternatives(plan)

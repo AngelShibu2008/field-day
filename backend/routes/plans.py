@@ -12,6 +12,7 @@ from ..deps import DB, CurrentUser, owned
 from ..models import Candidate, Feedback, Goal, Location, Plan, PlannedSession
 from ..schemas import CandidatesIn, FeedbackIn, GeneratePlanIn, ReplanIn, SessionCreate, SessionUpdate
 from ..services import alternatives as alts
+from ..services import candidates as cand
 from ..services import explain, ics, planner, replan, risk
 from ..services import preferences as prefs
 
@@ -34,6 +35,7 @@ def candidate_out(c: Candidate, tz: ZoneInfo) -> dict[str, Any]:
         "preference": c.display.get("preference"),
         "risk": c.display.get("risk"),
         "violations": c.violations or [],
+        "safety": cand.hazards_of(c),
         "score": c.score,
         "rank": c.rank,
         "goal_id": c.goal_id,
@@ -101,6 +103,8 @@ def plan_out(plan: Plan, include_candidates: bool = False, include_forecast: boo
                 "id": s.id,
                 "candidate_id": s.candidate_id,
                 "locked": s.locked,
+                # a locked time outside the user's own limits = the user chose it anyway
+                "overridden": planner.soft_violations(s.candidate) if s.locked and not s.candidate.eligible else [],
                 "outcome": s.outcome,
                 **_session_goal(plan, s),
                 "explanation": s.explanation,
@@ -206,7 +210,7 @@ def update_session(session_id: int, body: SessionUpdate, user: CurrentUser, db: 
         raise HTTPException(404, "Run not found")
     plan = _editable_plan(db, session.plan_id, user)
     if body.candidate_id is not None and body.candidate_id != session.candidate_id:
-        _edit(planner.move_session, db, plan, session, body.candidate_id)
+        _edit(planner.move_session, db, plan, session, body.candidate_id, "user", body.override)
     if body.locked is not None:
         session.locked = body.locked
         planner.explain_plan_sessions(plan, [session])
@@ -218,7 +222,7 @@ def update_session(session_id: int, body: SessionUpdate, user: CurrentUser, db: 
 def add_session(plan_id: int, body: SessionCreate, user: CurrentUser, db: DB):
     """Add a run at a window the user picked (locked)."""
     plan = _editable_plan(db, plan_id, user)
-    _edit(planner.add_session, db, plan, body.candidate_id)
+    _edit(planner.add_session, db, plan, body.candidate_id, "user", body.override)
     db.commit()
     return plan_out(plan, include_forecast=False)
 
@@ -236,6 +240,25 @@ def delete_session(session_id: int, user: CurrentUser, db: DB):
 
 
 # ── Explanations and export ────────────────────────────────────────────────
+
+
+@router.get("/plans/{plan_id}/options")
+def plan_options(plan_id: int, user: CurrentUser, db: DB, session_id: int | None = None, goal_id: int | None = None):
+    """Every day of the planning horizon with every open window, for picking a time by hand.
+
+    `session_id`: options for moving that session (same activity; it doesn't clash with itself).
+    Otherwise options for adding a session (`goal_id`, or every activity in the plan).
+    Each slot has a status:
+      recommended – within your limits and among the day's best (Recommended view)
+      ok          – within your limits
+      warning     – breaks one of your own weather/daylight limits; selectable with `override`
+      blocked     – not selectable: safety hazard, clashes with another session (overlap,
+                    buffers, recovery, daily limit), or already in the plan
+    Started windows are left out. Days without any window say why.
+    """
+    plan = _plan(db, plan_id, user)
+    tz = ZoneInfo(plan.location.timezone)
+    return _edit(planner.plan_options, plan, lambda c: candidate_out(c, tz), session_id, goal_id)
 
 
 @router.get("/plans/{plan_id}/explain")

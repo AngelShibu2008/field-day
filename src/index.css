@@ -2113,3 +2113,301 @@
 .privacy-section { display: grid; gap: 8px; justify-items: start; }
 .privacy-facts { margin: 0; padding-left: 18px; font-size: 13px; color: var(--muted); display: grid; gap: 4px; }
 .privacy-msg { font-size: 13px; color: var(--ink); }
+
+/* ── Manual scheduling (SchedulePicker) ─────────────────────────────────── */
+.schedule-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--cream);
+}
+.schedule-picker small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.schedule-picker .warning,
+.gcal-export .warning,
+.override-note {
+  color: #95613b;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.sp-views {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--peach);
+}
+.sp-views button {
+  flex: 1;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sp-views button.on {
+  background: var(--white);
+  color: var(--berry);
+  font-family: "DM Sans:SemiBold";
+  font-weight: 600;
+}
+.sp-today {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+}
+.sp-today > span {
+  color: var(--muted);
+}
+.sp-today button {
+  padding: 6px 10px;
+  border: 1px solid var(--berry);
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--berry);
+  font-size: 12px;
+}
+.sp-days {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sp-day {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.sp-day-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+  cursor: default;
+}
+summary.sp-day-head {
+  cursor: pointer;
+  list-style: none;
+}
+summary.sp-day-head::-webkit-details-marker {
+  display: none;
+}
+summary.sp-day-head::before {
+  content: "▸";
+  margin-right: 4px;
+  color: var(--muted);
+}
+details[open] > summary.sp-day-head::before {
+  content: "▾";
+}
+.sp-day-head > span {
+  flex: 1;
+  font-family: "DM Sans:SemiBold";
+  font-size: 12px;
+  font-weight: 600;
+}
+.sp-day-head .text-button {
+  padding: 0;
+  font-size: 11px;
+}
+.sp-slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  gap: 6px;
+}
+.slot {
+  padding: 6px 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--white);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+.slot strong {
+  font-family: "DM Sans:SemiBold";
+  font-size: 12px;
+  font-weight: 600;
+}
+.slot small {
+  font-size: 9px !important;
+}
+.slot.recommended {
+  border-color: #6f9a6a;
+  background: #f1f7ee;
+}
+.slot.warning {
+  border-color: #d7a57c;
+  background: #fdf3ea;
+}
+.slot.blocked,
+.slot.taken {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+.slot.current {
+  border-style: dashed;
+  opacity: 0.7;
+}
+.slot.on,
+.slot:not(:disabled):hover,
+.slot:not(:disabled):focus-visible {
+  border-color: var(--berry);
+  outline: 2px solid color-mix(in srgb, var(--berry) 25%, transparent);
+}
+.sp-fine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.sp-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.sp-legend .slot {
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  display: inline-block;
+}
+.sp-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--white);
+  font-size: 12px;
+}
+.sp-detail.warning {
+  border-color: #d7a57c;
+}
+.sp-detail > span {
+  color: var(--muted);
+}
+.sp-detail > div,
+.gcal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.sp-detail button,
+.gcal-export button.primary,
+.gcal-open {
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--ink);
+  font-size: 12px;
+}
+.sp-detail button.primary,
+.gcal-export button.primary,
+.gcal-open {
+  border-color: var(--berry);
+  background: var(--berry);
+  color: var(--white);
+}
+.sp-detail button.danger {
+  border-color: #b5703f;
+  background: #b5703f;
+  color: var(--white);
+}
+.gcal-export button:disabled,
+.sp-detail button:disabled {
+  opacity: 0.5;
+}
+.add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.replan-rest {
+  align-self: flex-start;
+  font-size: 12px;
+}
+
+/* ── Google Calendar export ─────────────────────────────────────────────── */
+.gcal-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.gcal-export.open {
+  flex-direction: column;
+  align-items: stretch;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--cream);
+  border: 1px solid var(--line);
+}
+.gcal-export small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.gcal-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.gcal-preview label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--white);
+  font-size: 12px;
+}
+.gcal-preview label > span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.gcal-preview em {
+  color: var(--berry);
+  font-size: 10px;
+  font-style: normal;
+}
+.gcal-preview li.unchanged label {
+  opacity: 0.6;
+}
+.gcal-stale {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.gcal-stale label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ins-export {
+  margin-bottom: 14px;
+}

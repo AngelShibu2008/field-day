@@ -178,6 +178,35 @@ def delete_event(event_id: str, user: CurrentUser, db: DB, confirm: bool = False
     _guarded(gc.delete_event, db, user, event_id)
 
 
+class ExportIn(BaseModel):
+    plan_id: int
+    session_ids: list[int] | None = Field(None, description="Upcoming sessions to export; omit for the whole plan")
+    remove_event_ids: list[str] = Field(default_factory=list, description="Stale events (from the preview) to delete")
+    confirm: bool = False
+
+
+def _export_plan(db, user, plan_id: int) -> Plan:
+    plan = db.get(Plan, plan_id)
+    if plan is None or plan.user_id != user.id:
+        raise HTTPException(404, "Plan not found")
+    return plan
+
+
+@router.post("/export/preview")
+def export_preview(body: ExportIn, user: CurrentUser, db: DB):
+    """The events an export would create/update (and stale ones it could remove). Changes nothing."""
+    return _guarded(gc.export_plan, db, user, _export_plan(db, user, body.plan_id), body.session_ids)
+
+
+@router.post("/export")
+def export(body: ExportIn, user: CurrentUser, db: DB):
+    """Write the previewed events to Google Calendar. Needs confirm: true and an accepted plan."""
+    if not body.confirm:
+        raise HTTPException(400, "Exporting to Google Calendar needs explicit confirmation (confirm: true).")
+    plan = _export_plan(db, user, body.plan_id)
+    return _guarded(gc.export_plan, db, user, plan, body.session_ids, apply=True, remove_event_ids=body.remove_event_ids)
+
+
 @router.delete("/connection", status_code=204)
 def disconnect(user: CurrentUser, db: DB):
     """Revokes the Google token and deletes stored tokens and busy intervals."""

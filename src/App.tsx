@@ -31,6 +31,7 @@ import {
 } from "./api";
 import { CompletionPrompt, InsightsScreen, RadarScreen, type InsightsTab } from "./Insights";
 import { CalendarImportPanel, GoalsEditor, ImportedCommitmentCard, PrivacySettings, TodayTimeline } from "./PlanExtras";
+import { GoogleExportPanel, SchedulePicker } from "./Scheduling";
 
 const A = "/assets/";
 const RUN_ICON = "a147f.svg";
@@ -1274,89 +1275,23 @@ function PlanScreen({
 
 /** Can `c` sit alongside `others` under the goal's gap and separate-day rules? */
 /** Rules of the goal a window belongs to (multi-activity plans carry one entry per goal). */
-function goalRules(plan: Plan, goalId: number | null | undefined) {
-  const g = plan.goals?.find((x) => x.id === (goalId ?? plan.goal.id));
-  return g ?? { ...plan.goal, max_sessions_per_day: plan.goal.separate_days ? 1 : null };
-}
-
-/** Can `c` sit alongside `others`? No overlap with anything; recovery and one-per-day only within
- * the same activity (the server re-checks every edit, including buffers). */
-function fitsWith(c: Candidate, others: (Candidate & { goal_id?: number | null })[], plan: Plan) {
-  const g = goalRules(plan, c.goal_id);
-  const gap = (g.min_gap_minutes ?? 0) * 60000;
-  const start = Date.parse(c.start);
-  const end = Date.parse(c.end);
-  return others.every((o) => {
-    const oStart = Date.parse(o.start);
-    const oEnd = Date.parse(o.end);
-    if (start < oEnd && oStart < end) return false;
-    const sameGoal = (o.goal_id ?? plan.goal.id) === (c.goal_id ?? plan.goal.id);
-    if (!sameGoal) return true;
-    if (start < oEnd + gap && oStart < end + gap) return false;
-    return !(g.separate_days && c.start.slice(0, 10) === o.start.slice(0, 10));
-  });
+/** Download a plan as an .ics file (the fallback to Google Calendar export). */
+async function downloadIcs(planId: number) {
+  try {
+    const blob = await api.exportIcs(planId);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `sunpocket-plan-${planId}.ics`;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    window.alert(err instanceof Error ? err.message : "Calendar export failed");
+  }
 }
 
 function planTarget(plan: Plan) {
   return plan.goals?.length ? plan.goals.reduce((n, g) => n + g.sessions_per_week, 0) : plan.goal.sessions_per_week;
-}
-
-function TimePicker({
-  title,
-  options,
-  today,
-  unit,
-  onPick,
-  onCancel,
-}: {
-  title: string;
-  options: Candidate[] | null;
-  today: string;
-  unit: Unit;
-  onPick: (candidateId: number) => void;
-  onCancel: () => void;
-}) {
-  const byDay = new Map<string, Candidate[]>();
-  for (const c of options ?? []) {
-    const day = c.start.slice(0, 10);
-    byDay.set(day, [...(byDay.get(day) ?? []), c]);
-  }
-  return (
-    <div className="time-picker" role="group" aria-label={title}>
-      <div className="time-picker-head">
-        <strong>{title}</strong>
-        <button type="button" onClick={onCancel}>
-          Cancel
-        </button>
-      </div>
-      {options === null && <small>Loading times…</small>}
-      {options !== null && options.length === 0 && (
-        <small>No other times fit your availability, weather limits and other sessions.</small>
-      )}
-      {[...byDay.entries()].map(([day, slots]) => (
-        <div className="time-picker-day" key={day}>
-          <span>{dayLabel(day, today)}</span>
-          <div>
-            {slots.map((c) => (
-              <button
-                type="button"
-                key={c.id}
-                onClick={() => onPick(c.id)}
-                title={sessionWeatherLine(c, unit)}
-              >
-                <strong>{clock(isoClock(c.start).hour, isoClock(c.start).minute)}</strong>
-                <small>
-                  {c.provisional
-                    ? "no forecast yet"
-                    : `${temp(c.weather.temp_c, unit)} · ${Math.round(c.weather.chance_of_rain)}%`}
-                </small>
-              </button>
-            ))}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
 }
 
 /** Exact utility contributions (they add up to the score). */
@@ -1388,23 +1323,23 @@ function WhyThisTime({ utility }: { utility: Utility }) {
 
 function SessionCard({
   session,
+  planId,
   index,
   today,
   unit,
   editable,
-  timeOptions,
   onSwap,
   onLock,
   onRemove,
   onFeedback,
 }: {
   session: PlanSession;
+  planId: number;
   index: number;
   today: string;
   unit: Unit;
   editable: boolean;
-  timeOptions: () => Candidate[] | null;
-  onSwap: (sessionId: number, candidateId: number) => Promise<boolean>;
+  onSwap: (sessionId: number, candidateId: number, override?: boolean) => Promise<boolean>;
   onLock: (sessionId: number, locked: boolean) => void;
   onRemove: (sessionId: number) => Promise<boolean>;
   onFeedback: (candidateId: number, rating: number) => void;
@@ -1419,10 +1354,12 @@ function SessionCard({
     setRated(rating);
     onFeedback(session.candidate_id, rating);
   };
-  const pick = async (candidateId: number) => {
+  const pick = async (candidateId: number, override = false) => {
     setSaving(true);
-    if (await onSwap(session.id, candidateId)) setMode("view");
+    const ok = await onSwap(session.id, candidateId, override);
+    if (ok) setMode("view");
     setSaving(false);
+    return ok;
   };
   const remove = async () => {
     setSaving(true);
@@ -1459,8 +1396,11 @@ function SessionCard({
           <WhyThisTime utility={session.utility} />
         </details>
       )}
-      {!session.eligible && session.violations.length > 0 && (
-        <p className="warning">Outside your limits: {session.violations.join("; ")}</p>
+      {session.overridden && session.overridden.length > 0 ? (
+        <p className="override-note">You chose this time outside your limits: {session.overridden.join("; ")}</p>
+      ) : (
+        !session.eligible &&
+        session.violations.length > 0 && <p className="warning">Outside your limits: {session.violations.join("; ")}</p>
       )}
       {started && editable && <p>This session has started, so its time can’t be changed.</p>}
 
@@ -1476,9 +1416,10 @@ function SessionCard({
       )}
 
       {canEdit && mode === "picking" && (
-        <TimePicker
-          title={`Move session ${index + 1} to…`}
-          options={timeOptions()}
+        <SchedulePicker
+          planId={planId}
+          sessionId={session.id}
+          title={`Move ${session.activity_label ?? "session"} ${index + 1} to…`}
           today={today}
           unit={unit}
           onPick={pick}
@@ -1539,6 +1480,7 @@ function Review({
   onAdd,
   onRemove,
   onFeedback,
+  onReplan,
   calendarExport,
 }: {
   go: Go;
@@ -1546,29 +1488,18 @@ function Review({
   unit: Unit;
   busy: boolean;
   onAccept: () => void;
-  onSwap: (sessionId: number, candidateId: number) => Promise<boolean>;
+  onSwap: (sessionId: number, candidateId: number, override?: boolean) => Promise<boolean>;
   onLock: (sessionId: number, locked: boolean) => void;
-  onAdd: (planId: number, candidateId: number) => Promise<boolean>;
+  onAdd: (planId: number, candidateId: number, override?: boolean) => Promise<boolean>;
   onRemove: (sessionId: number) => Promise<boolean>;
   onFeedback: (candidateId: number, rating: number) => void;
+  onReplan: (plan: Plan) => void;
   calendarExport?: React.ReactNode;
 }) {
-  // Every window the planner considered, loaded once per plan for the time picker.
-  const [windows, setWindows] = useState<{ planId: number; list: Candidate[] } | null>(null);
-  const [adding, setAdding] = useState(false);
+  // "add" = Add a session (Recommended first); "today" = I want to exercise today.
+  const [adding, setAdding] = useState<null | "add" | "today">(null);
   const planId = plan?.id ?? null;
-  useEffect(() => {
-    if (planId === null) return;
-    let cancelled = false;
-    api
-      .plan(planId, true)
-      .then((full) => !cancelled && setWindows({ planId, list: full.candidates ?? [] }))
-      .catch(() => !cancelled && setWindows({ planId, list: [] }));
-    return () => {
-      cancelled = true;
-    };
-  }, [planId]);
-  useEffect(() => setAdding(false), [planId]);
+  useEffect(() => setAdding(null), [planId]);
 
   if (!plan) {
     return (
@@ -1598,36 +1529,8 @@ function Review({
     superseded: "Older version",
   }[plan.status];
 
-  /** Open, eligible windows that fit next to every session except `exceptSessionId`. Moves stay
-   * within the same activity; adding offers activities that are below their weekly target. */
-  const openTimes = (exceptSessionId?: number): Candidate[] | null => {
-    if (!windows || windows.planId !== plan.id) return null;
-    const keep = sessions.filter((s) => s.id !== exceptSessionId);
-    const taken = new Set(sessions.map((s) => s.candidate_id));
-    const moving = sessions.find((s) => s.id === exceptSessionId);
-    const now = Date.now();
-    const below = (gid: number | null | undefined) =>
-      sessions.filter((s) => (s.goal_id ?? plan.goal.id) === (gid ?? plan.goal.id)).length < goalRules(plan, gid).sessions_per_week;
-    return windows.list
-      .filter((c) => c.eligible && !taken.has(c.id) && Date.parse(c.start) > now)
-      .filter((c) => (moving ? (c.goal_id ?? plan.goal.id) === (moving.goal_id ?? plan.goal.id) : below(c.goal_id)))
-      .filter((c) => fitsWith(c, keep, plan))
-      .sort((a, b) => a.start.localeCompare(b.start));
-  };
   const canAdd = editable && sessions.length < planTarget(plan);
-  const exportCalendar = async () => {
-    try {
-      const blob = await api.exportIcs(plan.id);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `sunpocket-plan-${plan.id}.ics`;
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      window.alert(err instanceof Error ? err.message : "Calendar export failed");
-    }
-  };
+  const manualPicks = sessions.some((s) => s.locked);
 
   return (
     <>
@@ -1702,32 +1605,53 @@ function Review({
               today={today}
               unit={unit}
               editable={editable}
-              timeOptions={() => openTimes(session.id)}
+              planId={plan.id}
               onSwap={onSwap}
               onLock={onLock}
               onRemove={onRemove}
               onFeedback={onFeedback}
             />
           ))}
-          {canAdd &&
+          {editable &&
             (adding ? (
               <article className="change-card">
-                <TimePicker
-                  title="Add a session at…"
-                  options={openTimes()}
+                {adding === "today" && !canAdd && (
+                  <p className="override-note">
+                    Your week is already planned, so this adds one more session. Use Re-plan the rest afterwards if you’d
+                    like the other sessions rebalanced around it.
+                  </p>
+                )}
+                <SchedulePicker
+                  planId={plan.id}
+                  title={adding === "today" ? "Exercise today at…" : "Add a session at…"}
                   today={today}
                   unit={unit}
-                  onPick={async (candidateId) => {
-                    if (await onAdd(plan.id, candidateId)) setAdding(false);
+                  startDay={adding === "today" ? today : undefined}
+                  onPick={async (candidateId, override) => {
+                    const ok = await onAdd(plan.id, candidateId, override);
+                    if (ok) setAdding(null);
+                    return ok;
                   }}
-                  onCancel={() => setAdding(false)}
+                  onCancel={() => setAdding(null)}
                 />
               </article>
             ) : (
-              <button className="add-activity" onClick={() => setAdding(true)}>
-                <span>＋</span>Add a session ({sessions.length} of {planTarget(plan)} this week)
-              </button>
+              <div className="add-row">
+                {canAdd && (
+                  <button className="add-activity" onClick={() => setAdding("add")}>
+                    <span>＋</span>Add a session ({sessions.length} of {planTarget(plan)} this week)
+                  </button>
+                )}
+                <button className="add-activity today" onClick={() => setAdding("today")}>
+                  <span>☀</span>I want to exercise today
+                </button>
+              </div>
             ))}
+          {editable && manualPicks && (
+            <button className="text-button replan-rest" onClick={() => onReplan(plan)}>
+              Re-plan the rest around my picks
+            </button>
+          )}
         </section>
         {sessions.length > 0 ? (
           <div className="validation">
@@ -1752,7 +1676,6 @@ function Review({
           )}
           <div>
             <button onClick={() => go("plan")}>Adjust goal</button>
-            {sessions.length > 0 && <button onClick={exportCalendar}>Add to calendar (.ics)</button>}
             <button onClick={() => go("today")}>{pending ? "Decide later" : "Back to today"}</button>
           </div>
           {calendarExport}
@@ -2175,61 +2098,6 @@ function CalendarSettings({
         </>
       )}
     </section>
-  );
-}
-
-function GoogleCalendarExport({
-  plan,
-  status,
-  onConnect,
-  onAdd,
-}: {
-  plan: Plan;
-  status: CalendarStatus | null;
-  onConnect: (write: boolean) => void;
-  onAdd: (sessionIds: number[]) => Promise<void>;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  const [working, setWorking] = useState(false);
-  if (!status?.configured || !status.connected || plan.status !== "accepted") return null;
-  const already = new Set(status.app_events.filter((e) => e.status === "active").map((e) => e.session_id));
-  const upcoming = upcomingSessions(plan).filter((s) => !already.has(s.id));
-  if (!status.can_write_events) {
-    return (
-      <button className="text-button" onClick={() => onConnect(true)}>
-        Allow adding sessions to Google Calendar
-      </button>
-    );
-  }
-  if (upcoming.length === 0) return <small className="gcal-note">Your upcoming sessions are in Google Calendar.</small>;
-  return confirming ? (
-    <div className="delete-confirm gcal-confirm" role="group" aria-label="Confirm adding sessions to Google Calendar">
-      <p>
-        Add {upcoming.length} {upcoming.length === 1 ? "session" : "sessions"} to your Google Calendar?
-      </p>
-      <div>
-        <button type="button" onClick={() => setConfirming(false)} disabled={working} autoFocus>
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="danger"
-          disabled={working}
-          onClick={async () => {
-            setWorking(true);
-            await onAdd(upcoming.map((s) => s.id));
-            setWorking(false);
-            setConfirming(false);
-          }}
-        >
-          {working ? "Adding…" : "Add"}
-        </button>
-      </div>
-    </div>
-  ) : (
-    <button className="text-button" onClick={() => setConfirming(true)}>
-      Add {upcoming.length} {upcoming.length === 1 ? "session" : "sessions"} to Google Calendar
-    </button>
   );
 }
 
@@ -2717,12 +2585,6 @@ export default function App() {
       setCalendarStatus(await api.calendarStatus());
     });
 
-  const addToGoogleCalendar = async (sessionIds: number[]) => {
-    await run("Adding sessions to Google Calendar…", async () => {
-      for (const id of sessionIds) await api.calendarAddEvent(id);
-      setCalendarStatus(await api.calendarStatus());
-    });
-  };
 
   const reloadAfterChange = () =>
     run(null, async () => {
@@ -2794,17 +2656,37 @@ export default function App() {
     setPendingPlan(same);
   };
 
-  const swapSession = async (sessionId: number, candidateId: number) =>
+  const swapSession = async (sessionId: number, candidateId: number, override = false) =>
     (await run("Moving session…", async () => {
-      applyPlanUpdate(await api.updateSession(sessionId, { candidate_id: candidateId }));
+      applyPlanUpdate(await api.updateSession(sessionId, { candidate_id: candidateId, override }));
       return true;
     })) ?? false;
 
-  const addRun = async (planId: number, candidateId: number) =>
+  const addRun = async (planId: number, candidateId: number, override = false) =>
     (await run("Adding session…", async () => {
-      applyPlanUpdate(await api.addSession(planId, candidateId));
+      applyPlanUpdate(await api.addSession(planId, candidateId, override));
       return true;
     })) ?? false;
+
+  /** Keep the user's picks (locked) and let the optimizer re-plan the rest; shown as a proposal. */
+  const replanRest = (plan: Plan) =>
+    run("Re-planning the rest of your week around your picks…", async () => {
+      const proposed = await api.refreshPlan(plan.id);
+      setPendingPlan(proposed);
+      setTimelineKey((k) => k + 1);
+      openPlan(proposed);
+    });
+
+  const exportPanel = (plan: Plan | null) =>
+    plan && (
+      <GoogleExportPanel
+        plan={plan}
+        status={calendarStatus}
+        onConnect={connectCalendar}
+        onIcs={() => downloadIcs(plan.id)}
+        onExported={() => api.calendarStatus().then(setCalendarStatus).catch(() => undefined)}
+      />
+    );
 
   const removeRun = async (sessionId: number) =>
     (await run("Removing session…", async () => {
@@ -2918,6 +2800,7 @@ export default function App() {
             tab={insightsTab}
             setTab={setInsightsTab}
             onOpenPlan={openPlan}
+            exportPanel={exportPanel(acceptedPlan)}
           />
           <BottomNav screen="insights" go={go} />
         </>
@@ -2960,16 +2843,8 @@ export default function App() {
           onAdd={addRun}
           onRemove={removeRun}
           onFeedback={sendFeedback}
-          calendarExport={
-            reviewPlan && (
-              <GoogleCalendarExport
-                plan={reviewPlan}
-                status={calendarStatus}
-                onConnect={connectCalendar}
-                onAdd={addToGoogleCalendar}
-              />
-            )
-          }
+          onReplan={replanRest}
+          calendarExport={reviewPlan && reviewPlan.sessions.length > 0 ? exportPanel(reviewPlan) : null}
         />
       )}
       {screen === "weather" && (
