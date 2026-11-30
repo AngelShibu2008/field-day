@@ -2411,3 +2411,79 @@ details[open] > summary.sp-day-head::before {
 .ins-export {
   margin-bottom: 14px;
 }
+/* Closed state: a full-width call to action, not a small pill */
+.gcal-cta {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.gcal-export.gcal-cta .gcal-open {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--berry);
+  color: var(--white);
+  text-align: left;
+  box-shadow: 0 6px 18px rgba(145, 62, 97, 0.28);
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.gcal-export.gcal-cta .gcal-open:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 9px 22px rgba(145, 62, 97, 0.34);
+}
+.gcal-export.gcal-cta .gcal-open:focus-visible {
+  outline: 3px solid var(--peach);
+  outline-offset: 2px;
+}
+.gcal-cta-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--white);
+  color: var(--berry);
+}
+.gcal-cta-text {
+  flex: 1;
+  text-align: left;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.gcal-cta-text strong {
+  font-family: "DM Sans:SemiBold", sans-serif;
+  font-size: 15px;
+  font-weight: 600;
+}
+.gcal-export.gcal-cta .gcal-cta-text small {
+  color: rgba(255, 253, 250, 0.82);
+  text-align: left;
+  font-size: 11.5px;
+}
+.gcal-export.gcal-cta.pending .gcal-open {
+  border: 1.5px solid var(--berry);
+  background: var(--white);
+  color: var(--berry);
+  box-shadow: none;
+}
+.gcal-export.gcal-cta.pending .gcal-cta-icon {
+  background: var(--peach);
+}
+.gcal-export.gcal-cta.pending .gcal-cta-text small {
+  color: var(--muted);
+}
+.gcal-cta-arrow {
+  flex: none;
+  font-size: 18px;
+}
+.gcal-cta > .text-button {
+  align-self: center;
+  font-size: 12px;
+}

@@ -1674,11 +1674,11 @@ function Review({
               {plan.status === "proposed" ? "Accept updated plan" : "Accept plan"}
             </PrimaryButton>
           )}
+          {calendarExport}
           <div>
             <button onClick={() => go("plan")}>Adjust goal</button>
             <button onClick={() => go("today")}>{pending ? "Decide later" : "Back to today"}</button>
           </div>
-          {calendarExport}
           <small>
             {pending ? "Your saved plan won’t change until you accept." : "Lock a session to keep it when the forecast updates."}
           </small>

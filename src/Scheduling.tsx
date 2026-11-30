@@ -320,13 +320,29 @@ export function GoogleExportPanel({
   };
 
   if (!open) {
+    const upcoming = plan.sessions.length;
+    const ready = plan.status === "accepted";
     return (
-      <div className="gcal-export">
+      <div className={`gcal-export gcal-cta${ready ? "" : " pending"}`}>
         <button type="button" className="gcal-open" onClick={() => setOpen(true)}>
-          Export to Google Calendar
+          <span className="gcal-cta-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3.5" y="5" width="17" height="15" rx="2.5" />
+              <path d="M3.5 10h17M8 3v4M16 3v4M12 13v4M10 15h4" />
+            </svg>
+          </span>
+          <span className="gcal-cta-text">
+            <strong>Add to Google Calendar</strong>
+            <small>
+              {ready
+                ? `${upcoming} session${upcoming === 1 ? "" : "s"} · you’ll see a preview before anything is added`
+                : "Accept the plan first, then add it to your calendar"}
+            </small>
+          </span>
+          <span className="gcal-cta-arrow" aria-hidden="true">→</span>
         </button>
         <button type="button" className="text-button" onClick={onIcs}>
-          Download .ics instead
+          Or download an .ics file
         </button>
       </div>
     );
